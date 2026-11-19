@@ -669,14 +669,19 @@ class mSPoC:
 
         Nx, Ny, NE = Cxxe.shape[-1], Y.shape[1], Y.shape[0]
 
+        # phi[l, n] = wx' Cxxe[l, n] wx = <Cxxe[l, n], wx wx'>, so flattening the two
+        # feature axes once turns every update into a single BLAS matrix-vector product
+        # instead of a nested loop. A view when Cxxe is contiguous, and otherwise one
+        # copy here rather than one per call
+        Cxxe_flat = Cxxe.reshape(-1, Nx * Nx)
+
         def embedded_power(wx):
             """Epoch-wise power of wx' X, lagged and centered (N_lags, NE)."""
-            Phi_x = np.einsum("lnij,i,j->ln", Cxxe, wx, wx)
+            Phi_x = (Cxxe_flat @ np.outer(wx, wx).ravel()).reshape(Cxxe.shape[:2])
             Phi_x = Phi_x - Phi_x.mean(axis=1, keepdims=True)
             return Phi_x
 
-        # The metrics are the same for every step of every restart: check and
-        # factorize them once, not once per call
+        # Metrics identical for every sub-problem: check/factorize only once here
         metric_x, metric_y = factorize_metric(Cxx), factorize_metric(Cyy)
 
         # To keep track of best model
