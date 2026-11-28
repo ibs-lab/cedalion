@@ -385,6 +385,7 @@ models, and statistical inference on the estimated β values.
    examples/modeling/33_glm_illustrative_example
    examples/modeling/35_statsmodels_overview
    examples/modeling/36_glm_workshop
+   examples/modeling/38_glm_image_space_parcels
    examples/tutorial/4_model_driven_analysis
 
 **Related documentation:** :doc:`Modeling and machine learning <machine_learning/index>`
@@ -565,6 +566,7 @@ inverse problem, regularisation choices, and aggregating images into brain parce
 
    examples/head_models/40_image_reconstruction
    examples/head_models/47_image_reconstruction_regularizations
+   examples/modeling/38_glm_image_space_parcels
    examples/head_models/45_parcel_sensitivity
    examples/tutorial/5_image_reconstruction
 

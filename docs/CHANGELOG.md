@@ -8,6 +8,8 @@
 
 - Support for snakemake-based workflows added, by [Shannon Kelley](https://github.com/shankell212), [Reihaneh Taghizadegan](https://github.com/ReiGaan) and [Eike Middell](https://github.com/emiddell). ([#180](https://github.com/ibs-lab/cedalion/pull/180))
 
+- New example notebook `examples/modeling/38_glm_image_space_parcels.ipynb`: GLM analysis in image space on cortical parcels after DOT image reconstruction, with a global physiology regressor and drift regressors, by [Alexander von Lühmann](https://github.com/avolu).
+
 ## Version 26.5.1 (2026-05-27)
 
 This is the shipping build of the 26.5 release announced on May 27th 2026; in 26.5.0 an issue with vertex-to-voxel mapping of the `TwoSurfaceHeadModel` was found.
