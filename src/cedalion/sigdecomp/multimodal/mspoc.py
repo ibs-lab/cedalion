@@ -7,6 +7,7 @@ import xarray as xr
 
 from cedalion import cite
 from cedalion.sigdecomp.multimodal.utils import (
+    deflation_basis,
     validate_dimension_labels,
     validate_dimension_sizes,
     validate_time_coverage,
@@ -65,7 +66,7 @@ class mSPoC:
         deflation (str): Deflation method for further components (see deflate),
             "orthogonal" (orthogonal filters, L1 sparsity only for the first
             component) or "schur" (removes the found sources from the data, keeping
-            L1 sparsity for every component). Defaults to "orthogonal".
+            L1 sparsity for every component). Defaults to "schur".
         power_window (float, optional): Length (in time units) of the epochs where the
             bandpower is estimated, at least one sampling period of Y. If None, 
             defaults to one sampling period of Y (non-overlapping epochs).
@@ -100,7 +101,7 @@ class mSPoC:
         l1_reg: float | list[float, float] = 0,
         l2_reg: float | str | list = 0,
         n_units: int | None = None,
-        deflation: str = "orthogonal",
+        deflation: str = "schur",
         power_window: float | None = None,
     ):
         # General parameters
@@ -669,10 +670,7 @@ class mSPoC:
 
         Nx, Ny, NE = Cxxe.shape[-1], Y.shape[1], Y.shape[0]
 
-        # phi[l, n] = wx' Cxxe[l, n] wx = <Cxxe[l, n], wx wx'>, so flattening the two
-        # feature axes once turns every update into a single BLAS matrix-vector product
-        # instead of a nested loop. A view when Cxxe is contiguous, and otherwise one
-        # copy here rather than one per call
+        # phi[l, n] = wx' Cxxe[l, n] wx = <Cxxe[l, n], wx wx'> => flatten once for efficiency
         Cxxe_flat = Cxxe.reshape(-1, Nx * Nx)
 
         def embedded_power(wx):
@@ -1018,24 +1016,19 @@ def deflate(
     Cxx: np.ndarray,
     Cyy: np.ndarray,
     rng: np.random.Generator,
-    method: str = "orthogonal",
+    method: str = "schur",
 ) -> tuple[np.ndarray, ...]:
     """Deflate the mSPoC problem, so contribution from previous components is removed.
 
     Returns the inputs of the one-unit algorithm for the next component, together
     with the bases Bx and By, to map filters to deflated space (B @ w).
 
-    Two methods are available:
-    - "orthogonal": restrict the search to the subspaces orthogonal to the columns of
-      Wx and Wy, using orthonormal bases of their complements (see
-      get_orthonormal_matrix) to project Cxxe, Y, Cxx, and Cyy. Filters are
-      orthogonal, but since later components are solved in a rotated basis, L1
-      sparsity only holds for the first one.
-    - "schur": remove the sources of Wx and Wy from the data (Schur complement),
-      x <- Px x with Px = I - Cxx Wx (Wx' Cxx Wx)^-1 Wx', and likewise for y. The
-      search stays in the original coordinates (B = I), and the metrics Cxx and Cyy
-      are kept, so L1 sparsity holds for every component, and without L1 the new
-      sources are uncorrelated (w.r.t. the metrics) with the previous ones.
+    Both methods are the same operation with a different basis B, built by
+    utils.deflation_basis from the filters found so far and the covariance of the data:
+    the statistics are deflated as B' C B, and a filter found in the deflated problem
+    comes back as B u. See deflation_basis for what each one guarantees; in short,
+    "schur" (the default) makes the new sources uncorrelated with the previous ones and
+    keeps L1 sparsity, "orthogonal" does neither unless the data is white.
 
     Args:
         Wx (ndarray): Filters of X found so far, shape (Nx, Nc).
@@ -1044,44 +1037,30 @@ def deflate(
         Y (ndarray): Y at the epochs, shape (NE, Ny).
         Cxx (ndarray): Metric of the wx step, shape (Nx, Nx).
         Cyy (ndarray): Metric of the wy step, shape (Ny, Ny).
-        rng (Generator): Random generator for the completion of the bases (only
-            used by "orthogonal").
-        method (str): Deflation method, "orthogonal" or "schur". Defaults to
-            "orthogonal".
+        rng (Generator): Unused, the bases are deterministic. Kept so that callers
+            passing it positionally keep working.
+        method (str): Deflation method, "schur" or "orthogonal". Defaults to "schur".
 
     Returns:
-        tuple: A tuple (Bx, By, Cxxe, Y, Cxx, Cyy) with the bases, of shapes
-            (Nx, Nx - Nc) and (Ny, Ny - Nc) for "orthogonal" and the identities for
-            "schur", and the deflated inputs.
+        tuple: A tuple (Bx, By, Cxxe, Y, Cxx, Cyy) with the bases, of shapes (Nx, Nx)
+            and (Ny, Ny) for "schur" and (Nx, Nx - Nc) and (Ny, Ny - Nc) for
+            "orthogonal", and the deflated inputs.
     """
 
-    Nx, Ny = len(Wx), len(Wy)
+    # The deflation must remove the sources as build_spatial_patterns sees them, so the
+    # bases are built from the raw covariances of the data, not from the shrunk metrics
+    Bx = deflation_basis(Wx, Cxxe.mean(axis=(0, 1)), method)
+    By = deflation_basis(Wy, Y.T @ Y / len(Y), method)
 
+    Cxxe_deflated = Bx.T @ Cxxe @ Bx
+    Y_deflated = Y @ By
+
+    # "schur" keeps the metrics: there B' C B is their Schur complement, which is
+    # singular, and the full metric is its invertible representative
     if method == "schur":
-        # Oblique projections removing the sources of the found filters
-        Bx = np.eye(Nx)
-        By = np.eye(Ny)
-
-        Px = np.eye(Nx) - Cxx @ Wx @ np.linalg.solve(Wx.T @ Cxx @ Wx, Wx.T)
-        Py = np.eye(Ny) - Cyy @ Wy @ np.linalg.solve(Wy.T @ Cyy @ Wy, Wy.T)
-
-        Cxxe_deflated = Px @ Cxxe @ Px.T
-        Y_deflated = Y @ Py.T
-        Cxx_deflated = Cxx
-        Cyy_deflated = Cyy
-
-    elif method == "orthogonal":
-
-        Bx = get_orthonormal_matrix(Wx, rng)
-        By = get_orthonormal_matrix(Wy, rng)
-
-        Cxxe_deflated = Bx.T @ Cxxe @ Bx
-        Y_deflated = Y @ By
-        Cxx_deflated = Bx.T @ Cxx @ Bx
-        Cyy_deflated = By.T @ Cyy @ By
+        Cxx_deflated, Cyy_deflated = Cxx, Cyy
     else:
-        raise ValueError(f"Unknown deflation method {method}. Use 'orthogonal' or "
-                         "'schur'.")
+        Cxx_deflated, Cyy_deflated = Bx.T @ Cxx @ Bx, By.T @ Cyy @ By
 
     return Bx, By, Cxxe_deflated, Y_deflated, Cxx_deflated, Cyy_deflated
 

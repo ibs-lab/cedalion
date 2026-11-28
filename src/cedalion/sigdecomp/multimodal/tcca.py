@@ -68,6 +68,7 @@ class MultimodalSourceDecompositionWithTemporalEmbedding(MultimodalSourceDecompo
         tol: float = 1e-6,
         scale: bool = True,
         random_state: int | None = None,
+        deflation: str = "schur",
         shift_source=False,
     ):
         super(MultimodalSourceDecompositionWithTemporalEmbedding, self).__init__(
@@ -76,6 +77,7 @@ class MultimodalSourceDecompositionWithTemporalEmbedding(MultimodalSourceDecompo
             tol=tol,
             scale=scale,
             random_state=random_state,
+            deflation=deflation,
         )
 
         # Sample name must be always time
@@ -469,9 +471,9 @@ class ElasticNetTCCA(MultimodalSourceDecompositionWithTemporalEmbedding):
     are either given or estimated with Ledoit-Wolf
     (:cite:t:`ledoit_well-conditioned_2004`).
 
-    Multiple components are obtained via a deflation method, subtracting from Cxy the
-    rank-1 term rho Cx Wx Wy^T Cy on each iteration, with rho = Wx^T Cxy Wy (equivalent
-    to subtracting from K its 1-rank approximation). The returned vectors Wx and Wy are
+    Multiple components are obtained by deflation (see utils.deflation_basis): each new
+    component is searched in the space the previous ones leave, with "schur" (default)
+    making the sources uncorrelated. The returned vectors Wx and Wy are
     ordered in descending order w.r.t. the canonical correlations (only approximately
     if L1 is used).
 
@@ -559,6 +561,7 @@ class ElasticNetTCCA(MultimodalSourceDecompositionWithTemporalEmbedding):
         pls: bool = False,
         shift_source=False,
         solver: str = "alternating",
+        deflation: str = "schur",
     ):
         super(ElasticNetTCCA, self).__init__(
             N_components=N_components,
@@ -568,6 +571,7 @@ class ElasticNetTCCA(MultimodalSourceDecompositionWithTemporalEmbedding):
             scale=scale,
             random_state=random_state,
             shift_source=shift_source,
+            deflation=deflation,
         )
 
         # CCA or PLS
@@ -694,9 +698,9 @@ class StructuredSparseTCCA(MultimodalSourceDecompositionWithTemporalEmbedding):
     Cx nearly singular, in which case the "alternating" solver raises a ValueError and
     L2 regularization or the "whitening" solver should be used.
 
-    Multiple components are obtained via a deflation method, subtracting from Cxy the
-    rank-1 term rho Cx Wx Wy^T Cy on each iteration, with rho = Wx^T Cxy Wy (equivalent
-    to subtracting from K its 1-rank approximation). The returned vectors Wx and Wy are
+    Multiple components are obtained by deflation (see utils.deflation_basis): each new
+    component is searched in the space the previous ones leave, with "schur" (default)
+    making the sources uncorrelated. The returned vectors Wx and Wy are
     ordered in descending order w.r.t. the canonical correlations (only approximately
     if L1 is used).
 
@@ -790,6 +794,7 @@ class StructuredSparseTCCA(MultimodalSourceDecompositionWithTemporalEmbedding):
         shift_source: bool = False,
         pls: bool = False,
         solver: str = "alternating",
+        deflation: str = "schur",
     ):
         super(StructuredSparseTCCA, self).__init__(
             N_components=N_components,
@@ -799,6 +804,7 @@ class StructuredSparseTCCA(MultimodalSourceDecompositionWithTemporalEmbedding):
             scale=scale,
             random_state=random_state,
             shift_source=shift_source,
+            deflation=deflation,
         )
 
         # CCA or PLS

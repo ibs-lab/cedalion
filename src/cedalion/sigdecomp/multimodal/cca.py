@@ -17,6 +17,7 @@ import xarray as xr
 
 from cedalion import cite
 from cedalion.sigdecomp.multimodal.utils import (
+    deflation_basis,
     validate_dimension_labels,
     validate_dimension_sizes,
     validate_sample_alignment,
@@ -60,7 +61,15 @@ class MultimodalSourceDecomposition:
         tol: float = 1e-6,
         scale: bool = True,
         random_state: int | None = None,
+        deflation: str = "schur",
     ):
+        # Deflation method for the components after the first (see deflation_basis)
+        if deflation not in ("schur", "orthogonal"):
+            raise ValueError(
+                f"deflation must be 'schur' or 'orthogonal', but got {deflation!r}."
+            )
+        self.deflation = deflation
+
         # General parameters
         self.N_components = N_components
         self.max_iter = max_iter
@@ -410,10 +419,13 @@ class MultimodalSourceDecomposition:
         # CCA or PLS (no shrinkage, as Cx and Cy are the identity, i.e. None for the
         # solver)
         self.gamma_x = self.gamma_y = None
-        Cxx = Cyy = None
+        Cxx = Cyy = Cxx_raw = Cyy_raw = None
         if not self.pls:
             Cxx = (X.T @ X) / (Nt - 1)
             Cyy = (Y.T @ Y) / (Nt - 1)
+            # Kept unshrunk: the deflation and the spatial patterns must agree on
+            # which directions count as explained (see deflation_basis)
+            Cxx_raw, Cyy_raw = Cxx, Cyy
 
             # L2 penalty (fixed or LW estimated) as shrinkage towards (scaled) I or L
             self.gamma_x = self.gamma_y = 0.0
@@ -454,7 +466,7 @@ class MultimodalSourceDecomposition:
         if whiten:
             Cxx_inv_sqrt, Cyy_inv_sqrt = inv_sqrt_cov(Cxx), inv_sqrt_cov(Cyy)
             Cxy = Cxx_inv_sqrt @ Cxy @ Cyy_inv_sqrt
-            Cxx = Cyy = None
+            Cxx = Cyy = Cxx_raw = Cyy_raw = None
 
         # L1 sub-problems: If Identify metric-> soft-thresholding, otherwise FISTA
         if l1_reg[0] or l1_reg[1]:
@@ -465,25 +477,41 @@ class MultimodalSourceDecomposition:
         # A new generator on each fit, so every fit is reproducible on its own
         rng = np.random.default_rng(self.random_state)
 
-        # The metrics are the same for every sub-problem of the fit (deflation only
-        # changes Cxy): check and factorize them once, not once per call
+        # Metrics identical for every sub-problem: check/factorize only once here
         metric_x, metric_y = factorize_metric(Cxx), factorize_metric(Cyy)
 
         Wx = np.zeros((X.shape[1], self.N_components))
         Wy = np.zeros((Y.shape[1], self.N_components))
+        Cxy_full = Cxy
         for k in range(self.N_components):
 
-            wx = np.zeros(X.shape[1])
-            wy = rng.random(Y.shape[1])
+            # Deflation: restrict the search to what the previous components leave
+            # (see deflation_basis). "schur" keeps the metrics, since there B' C B is
+            # their Schur complement, which is singular
+            if k == 0:
+                Bx = By = None
+                Cxy, mx, my = Cxy_full, metric_x, metric_y
+            else:
+                Bx = deflation_basis(Wx[:, :k], Cxx_raw, self.deflation)
+                By = deflation_basis(Wy[:, :k], Cyy_raw, self.deflation)
+                Cxy = Bx.T @ Cxy_full @ By
+                if self.deflation == "schur":
+                    mx, my = metric_x, metric_y
+                else:
+                    mx = factorize_metric(None if Cxx is None else Bx.T @ Cxx @ Bx)
+                    my = factorize_metric(None if Cyy is None else By.T @ Cyy @ By)
+
+            wx = np.zeros(Cxy.shape[0])
+            wy = rng.random(Cxy.shape[1])
 
             for _ in range(self.max_iter):
                 wx_old, wy_old = wx, wy
 
                 # Alternate one filter at a time, each step being a linear sub-problem
                 wx = solve_filter(c=Cxy @ wy, kappa=l1_reg[0], w_init=wx_old,
-                                  metric=metric_x)
+                                  metric=mx)
                 wy = solve_filter(c=Cxy.T @ wx, kappa=l1_reg[1], w_init=wy_old,
-                                  metric=metric_y)
+                                  metric=my)
 
                 # Check convergence via relative change in wx and wy
                 tol_x = self.tol * np.linalg.norm(wx)
@@ -493,15 +521,9 @@ class MultimodalSourceDecomposition:
                 if condition_norm_x and condition_norm_y:
                     break
 
-            # Deflation: rank-1 subtraction of the whitened K, mapped back to Cxy
-            rho = wx @ Cxy @ wy
-            bx = wx if Cxx is None else Cxx @ wx
-            by = wy if Cyy is None else Cyy @ wy
-            Cxy = Cxy - rho * np.outer(bx, by)
-
-            # Store component
-            Wx[:, k] = wx
-            Wy[:, k] = wy
+            # Store the component, mapped back out of the deflated space
+            Wx[:, k] = wx if Bx is None else Bx @ wx
+            Wy[:, k] = wy if By is None else By @ wy
 
         # Project back to original unwhitened space
         if whiten:
@@ -676,9 +698,9 @@ class ElasticNetCCA(MultimodalSourceDecomposition):
     shrinkage intensities are either given or estimated with Ledoit-Wolf
     (:cite:t:`ledoit_well-conditioned_2004`).
 
-    Multiple components are obtained via a deflation method, subtracting from Cxy the
-    rank-1 term rho Cx Wx Wy^T Cy on each iteration, with rho = Wx^T Cxy Wy (equivalent
-    to subtracting from K its 1-rank approximation). The returned vectors Wx and Wy are
+    Multiple components are obtained by deflation (see utils.deflation_basis): each new
+    component is searched in the space the previous ones leave, with "schur" (default)
+    making the sources uncorrelated. The returned vectors Wx and Wy are
     ordered in descending order w.r.t. the canonical correlations (only approximately
     if L1 is used).
 
@@ -753,6 +775,7 @@ class ElasticNetCCA(MultimodalSourceDecomposition):
         random_state: int | None = None,
         pls: bool = False,
         solver: str = "alternating",
+        deflation: str = "schur",
     ):
         super(ElasticNetCCA, self).__init__(
             N_components=N_components,
@@ -760,6 +783,7 @@ class ElasticNetCCA(MultimodalSourceDecomposition):
             tol=tol,
             scale=scale,
             random_state=random_state,
+            deflation=deflation,
         )
 
         # CCA or PLS
@@ -865,9 +889,9 @@ class StructuredSparseCCA(MultimodalSourceDecomposition):
     faster but the filters are in general not sparse). See ElasticNetCCA for a detailed
     explanation of both solvers.
 
-    Multiple components are obtained via a deflation method, subtracting from Cxy the
-    rank-1 term rho Cx Wx Wy^T Cy on each iteration, with rho = Wx^T Cxy Wy (equivalent
-    to subtracting from K its 1-rank approximation). The returned vectors Wx and Wy are
+    Multiple components are obtained by deflation (see utils.deflation_basis): each new
+    component is searched in the space the previous ones leave, with "schur" (default)
+    making the sources uncorrelated. The returned vectors Wx and Wy are
     ordered in descending order w.r.t. the canonical correlations (only approximately
     if L1 is used).
 
@@ -944,6 +968,7 @@ class StructuredSparseCCA(MultimodalSourceDecomposition):
         random_state: int | None = None,
         pls: bool = False,
         solver: str = "alternating",
+        deflation: str = "schur",
     ):
         super(StructuredSparseCCA, self).__init__(
             N_components=N_components,
@@ -951,6 +976,7 @@ class StructuredSparseCCA(MultimodalSourceDecomposition):
             tol=tol,
             scale=scale,
             random_state=random_state,
+            deflation=deflation,
         )
 
         # Validate regularization parameters

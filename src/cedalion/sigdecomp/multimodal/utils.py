@@ -2,11 +2,68 @@
 
 import numpy as np
 import xarray as xr
+from scipy.linalg import null_space
 
 from cedalion import cite
 
 
-def validate_dimension_labels(X : xr.DataArray, 
+def deflation_basis(
+    W: np.ndarray, C: np.ndarray | None = None, method: str = "schur"
+) -> np.ndarray:
+    """Basis removing the components found so far, for the search of the next one.
+
+    Deflation keeps a new component from re-finding the previous ones. Both methods
+    express that as a single matrix B, applied the same way whatever the model:
+
+        data        X   ->  X @ B
+        covariance  C   ->  B.T @ C @ B,   cross-cov  Cxy -> Bx.T @ Cxy @ By
+        filter      w   =   B @ u          (since u.T (B.T x) == (B u).T x)
+
+    - "schur" removes the sources of W from the data, B = P.T with
+      P = I - C W (W' C W)^-1 W'. Equivalently it subtracts the fitted contribution
+      of the previous components, x -> x - A s. The next filter then satisfies
+      w_i' C w_j = 0, i.e. the sources are uncorrelated, which is what makes the
+      joint patterns of build_spatial_patterns collapse to the per-component ones.
+      B = I - W (W' C W)^-1 W' C is the identity plus a correction living in the span
+      of W, so an L1-sparse u stays sparse: its support can only grow into features
+      the previous filters already use.
+    - "orthogonal" restricts to the directions Euclidean-orthogonal to W,
+      B = null(W'). The sources are then NOT uncorrelated unless the data is white
+      (C = None), the case this method comes from. B is an orthonormal basis of a
+      smaller space, so L1 sparsity does not survive past the first component.
+
+    The two coincide for white data, where C = I.
+
+    The metric of the sub-problems follows B for "orthogonal", but is kept as it is
+    for "schur": there B.T C B is the Schur complement of C, which is singular, and
+    the full C is its invertible representative, giving the same solution.
+
+    Args:
+        W (ndarray): Filters found so far, shape (p, k).
+        C (ndarray, optional): Covariance of the data, saying which directions count
+            as already explained. Defaults to None, i.e. the identity (white data).
+        method (str): "schur" or "orthogonal". Defaults to "schur".
+
+    Returns:
+        ndarray: The basis B, with shape (p, p) for "schur" and (p, p - k) for
+            "orthogonal".
+
+    Raises:
+        ValueError: If method is not "schur" or "orthogonal".
+    """
+
+    if method == "orthogonal":
+        return null_space(W.T)
+    if method != "schur":
+        raise ValueError(f"Unknown deflation method {method}. Use 'schur' or "
+                         "'orthogonal'.")
+
+    # B = P' with P = I - C W (W' C W)^-1 W'. CW holds the patterns, up to scale
+    CW = W if C is None else C @ W
+    return np.eye(len(W)) - W @ np.linalg.solve(W.T @ CW, CW.T)
+
+
+def validate_dimension_labels(X : xr.DataArray,
                               Y : xr.DataArray,
                               sample_name : str,
                               featureX_name : str,
