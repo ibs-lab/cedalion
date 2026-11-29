@@ -14,25 +14,28 @@ def test_read_segmentation_masks_rejects_mismatching_affines():
 
     Regression test: the consistency check compared each affine with itself.
     """
-    mask = np.zeros((5, 5, 5), np.uint8)
-    mask[1:4, 1:4, 1:4] = 1
-    affine_a = np.eye(4)
-    affine_b = np.eye(4)
-    affine_b[0, 3] = 10.0
+    # disjoint masks, so that only the affine check can raise
+    mask_a = np.zeros((5, 5, 5), np.uint8)
+    mask_a[1:4, 1:4, 1:4] = 1
+    mask_b = np.zeros((5, 5, 5), np.uint8)
+    mask_b[0, 0, 0] = 1
+
+    affine_ref = np.eye(4)
+    affine_shifted = np.eye(4)
+    affine_shifted[0, 3] = 10.0
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        nib.save(nib.Nifti1Image(mask, affine_a), os.path.join(tmp_dir, "a.nii"))
-        nib.save(nib.Nifti1Image(mask, affine_a), os.path.join(tmp_dir, "a2.nii"))
-        nib.save(nib.Nifti1Image(mask, affine_b), os.path.join(tmp_dir, "b.nii"))
+        def save(name, mask, affine):
+            nib.save(nib.Nifti1Image(mask, affine), os.path.join(tmp_dir, name))
 
-        # identical affines are fine (overlapping masks are not, hence disjoint masks)
-        mask2 = np.zeros((5, 5, 5), np.uint8)
-        mask2[0, 0, 0] = 1
-        nib.save(nib.Nifti1Image(mask2, affine_a), os.path.join(tmp_dir, "c.nii"))
-        read_segmentation_masks(tmp_dir, {"gm": "a.nii", "csf": "c.nii"})
+        save("a.nii", mask_a, affine_ref)
+        save("b_same.nii", mask_b, affine_ref)
+        save("b_shifted.nii", mask_b, affine_shifted)
 
-        with pytest.raises(ValueError):
-            read_segmentation_masks(tmp_dir, {"gm": "a.nii", "csf": "b.nii"})
+        read_segmentation_masks(tmp_dir, {"gm": "a.nii", "csf": "b_same.nii"})
+
+        with pytest.raises(ValueError, match="affine"):
+            read_segmentation_masks(tmp_dir, {"gm": "a.nii", "csf": "b_shifted.nii"})
 
 
 def test_points_apply_transform_keeps_unit_attribute():
