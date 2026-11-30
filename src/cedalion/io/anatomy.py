@@ -113,15 +113,11 @@ def read_segmentation_masks(
         affines.append(affine)
 
     # check that the affine transforms match for all masks
-    reference = np.asarray(affines[0].pint.dequantify().values, dtype=float)
-    for i in range(1, len(affines)):
-        affine = np.asarray(affines[i].pint.dequantify().values, dtype=float)
-        if not np.allclose(affine, reference):
-            raise ValueError(
-                "the affine transforms of the segmentation masks differ: "
-                f"'{mask_files[list(mask_files.keys())[i]]}' vs "
-                f"'{mask_files[list(mask_files.keys())[0]]}'."
-            )
+    reference_fname, *other_fnames = mask_files.values()
+    reference_affine = affines[0].pint.dequantify().values
+    for fname, affine in zip(other_fnames, affines[1:]):
+        if not np.allclose(affine.pint.dequantify().values, reference_affine):
+            raise ValueError(f"the affines of '{fname}' and '{reference_fname}' differ")
 
     masks = xr.concat(masks, dim="segmentation_type")
 
