@@ -199,9 +199,12 @@ def read_segmentation_masks(
         affine = _get_affine_from_niftii(f)
         affines.append(affine)
 
-    # check that sforms match for all masks
-    for i in range(1, len(affines)):
-        assert np.all(affines[i] == affines[i])
+    # check that the affine transforms match for all masks
+    reference_fname, *other_fnames = mask_files.values()
+    reference_affine = affines[0].pint.dequantify().values
+    for fname, affine in zip(other_fnames, affines[1:]):
+        if not np.allclose(affine.pint.dequantify().values, reference_affine):
+            raise ValueError(f"the affines of '{fname}' and '{reference_fname}' differ")
 
     masks = xr.concat(masks, dim="segmentation_type")
 
