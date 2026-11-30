@@ -22,11 +22,9 @@ def deflation_basis(
     - "schur" removes the sources of W from the data, B = P.T with
       P = I - C W (W' C W)^-1 W'. Equivalently it subtracts the fitted contribution
       of the previous components, x -> x - A s. The next filter then satisfies
-      w_i' C w_j = 0, i.e. the sources are uncorrelated, which is what makes the
-      joint patterns of build_spatial_patterns collapse to the per-component ones.
+      w_i' C w_j = 0, i.e. the sources are uncorrelated.
       B = I - W (W' C W)^-1 W' C is the identity plus a correction living in the span
-      of W, so an L1-sparse u stays sparse: its support can only grow into features
-      the previous filters already use.
+      of W, so an L1-sparse u stays sparse.
     - "orthogonal" restricts to the directions Euclidean-orthogonal to W,
       B = null(W'). The sources are then NOT uncorrelated unless the data is white
       (C = None), the case this method comes from. B is an orthonormal basis of a
@@ -53,14 +51,15 @@ def deflation_basis(
     """
 
     if method == "orthogonal":
-        return null_space(W.T)
-    if method != "schur":
-        raise ValueError(f"Unknown deflation method {method}. Use 'schur' or "
-                         "'orthogonal'.")
+        B = null_space(W.T)
+    elif method == "schur":
+        # B = P' with P = I - C W (W' C W)^-1 W'. CW holds the patterns, up to scale
+        CW = W if C is None else C @ W
+        B = np.eye(len(W)) - W @ np.linalg.solve(W.T @ CW, CW.T)
+    else:
+        raise ValueError(f"Unknown deflation method {method}. Use 'schur' or 'orthogonal'.")
 
-    # B = P' with P = I - C W (W' C W)^-1 W'. CW holds the patterns, up to scale
-    CW = W if C is None else C @ W
-    return np.eye(len(W)) - W @ np.linalg.solve(W.T @ CW, CW.T)
+    return B
 
 
 def validate_dimension_labels(X : xr.DataArray,

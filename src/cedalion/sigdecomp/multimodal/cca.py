@@ -423,8 +423,7 @@ class MultimodalSourceDecomposition:
         if not self.pls:
             Cxx = (X.T @ X) / (Nt - 1)
             Cyy = (Y.T @ Y) / (Nt - 1)
-            # Kept unshrunk: the deflation and the spatial patterns must agree on
-            # which directions count as explained (see deflation_basis)
+            # Kept unshrunk: needed for deflation
             Cxx_raw, Cyy_raw = Cxx, Cyy
 
             # L2 penalty (fixed or LW estimated) as shrinkage towards (scaled) I or L
@@ -485,9 +484,7 @@ class MultimodalSourceDecomposition:
         Cxy_full = Cxy
         for k in range(self.N_components):
 
-            # Deflation: restrict the search to what the previous components leave
-            # (see deflation_basis). "schur" keeps the metrics, since there B' C B is
-            # their Schur complement, which is singular
+            # Deflation: restrict the search to subspace left by previous components
             if k == 0:
                 Bx = By = None
                 Cxy, mx, my = Cxy_full, metric_x, metric_y
@@ -508,10 +505,8 @@ class MultimodalSourceDecomposition:
                 wx_old, wy_old = wx, wy
 
                 # Alternate one filter at a time, each step being a linear sub-problem
-                wx = solve_filter(c=Cxy @ wy, kappa=l1_reg[0], w_init=wx_old,
-                                  metric=mx)
-                wy = solve_filter(c=Cxy.T @ wx, kappa=l1_reg[1], w_init=wy_old,
-                                  metric=my)
+                wx = solve_filter(c=Cxy @ wy, kappa=l1_reg[0], w_init=wx_old, metric=mx)
+                wy = solve_filter(c=Cxy.T @ wx, kappa=l1_reg[1], w_init=wy_old, metric=my)
 
                 # Check convergence via relative change in wx and wy
                 tol_x = self.tol * np.linalg.norm(wx)
