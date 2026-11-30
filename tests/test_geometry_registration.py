@@ -26,12 +26,13 @@ def _fiducials(crs="pos", units="mm"):
     )
 
 
-def _rms(a, b):
-    a = a.pint.dequantify().values
-    b = b.pint.dequantify().values
-    return np.sqrt(((a - b) ** 2).sum(axis=1).mean())
+def _rms(points, reference):
+    points = points.pint.dequantify().values
+    reference = reference.pint.dequantify().values
+    return np.sqrt(((points - reference) ** 2).sum(axis=1).mean())
 
 
+@pytest.mark.parametrize("labels", [None, ["Nz", "LPA", "RPA"]])
 @pytest.mark.parametrize("scale", [1.0, 1.15])
 @pytest.mark.parametrize(
     "rotvec",
@@ -42,15 +43,18 @@ def _rms(a, b):
         [0.1, 0.2, 0.3],
     ],
 )
-def test_register_trans_rot_isoscale_large_rotations(rotvec, scale):
-    """The similarity transform is recovered exactly for any rotation.
+def test_register_trans_rot_isoscale_large_rotations(rotvec, scale, labels):
+    """Recover translation, rotation and isotropic scale exactly for any rotation.
 
-    Regression test: the optimizer started at zero rotation and converged to a
-    wrong local minimum for rotations above ~135 degrees (rms errors of 50-90 mm for
-    180 degree flips, which are common between digitizer and head coordinate
-    systems).
+    The determinant of the result must be scale**3, a positive value, which rules out
+    reflections. This matters most for three landmarks such as Nz, LPA and RPA: three
+    points always lie in one plane, and mirroring them through that plane leaves them
+    unchanged. A reflection therefore fits them as well as the correct rotation. Only
+    the sign of the determinant tells the two apart.
     """
     source = _fiducials(crs="dig")
+    if labels is not None:
+        source = source.sel(label=labels)
     R = Rotation.from_rotvec(rotvec).as_matrix()
     t = np.array([10.0, -20.0, 30.0])
 
@@ -58,7 +62,7 @@ def test_register_trans_rot_isoscale_large_rotations(rotvec, scale):
     target = cdc.build_labeled_points(
         target_values,
         labels=source.label.values,
-        types=[cdc.PointType.LANDMARK] * 5,
+        types=[cdc.PointType.LANDMARK] * len(source),
         crs="pos",
         units="mm",
     )
