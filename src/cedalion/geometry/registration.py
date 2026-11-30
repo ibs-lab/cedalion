@@ -117,6 +117,11 @@ def _umeyama(src: np.ndarray, dst: np.ndarray, estimate_scale: bool) -> np.ndarr
     Returns:
         4x4 affine matrix mapping src to dst.
     """
+    if src.shape[1] != 3 or dst.shape[1] != 3:
+        raise ValueError(
+            f"expected points of shape (n, 3), got {src.shape} and {dst.shape}"
+        )
+
     src = np.asarray(src, dtype=float)
     dst = np.asarray(dst, dtype=float)
     n = src.shape[0]
@@ -185,8 +190,8 @@ def register_trans_rot(
     coords_target = coords_target.sel(label=common_labels).pint.dequantify()
 
     # closed-form solution (Umeyama); the unit conversion is applied first
-    src = coords_trafo.values[:, :3] * unit_scale_factor
-    dst = coords_target.values[:, :3]
+    src = coords_trafo.values * unit_scale_factor
+    dst = coords_target.values
     trafo_opt = _umeyama(src, dst, estimate_scale=False) @ m_scale1([unit_scale_factor])
 
     trafo_opt = cdc.affine_transform_from_numpy(
@@ -324,8 +329,8 @@ def register_trans_rot_isoscale(
     coords_target = coords_target.sel(label=common_labels).pint.dequantify()
 
     # closed-form solution (Umeyama) with isotropic scale
-    src = coords_trafo.values[:, :3]
-    dst = coords_target.values[:, :3]
+    src = coords_trafo.values
+    dst = coords_target.values
     trafo_opt = _umeyama(src, dst, estimate_scale=True)
 
     trafo_opt = cdc.affine_transform_from_numpy(
