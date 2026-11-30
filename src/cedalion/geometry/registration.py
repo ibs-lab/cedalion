@@ -122,16 +122,14 @@ def _umeyama(src: np.ndarray, dst: np.ndarray, estimate_scale: bool) -> np.ndarr
             f"expected points of shape (n, 3), got {src.shape} and {dst.shape}"
         )
 
-    src = np.asarray(src, dtype=float)
-    dst = np.asarray(dst, dtype=float)
     n = src.shape[0]
 
     mu_src = src.mean(axis=0)
     mu_dst = dst.mean(axis=0)
-    src_c = src - mu_src
-    dst_c = dst - mu_dst
+    src_centered = src - mu_src
+    dst_centered = dst - mu_dst
 
-    cov = dst_c.T @ src_c / n
+    cov = dst_centered.T @ src_centered / n
     U, D, Vt = np.linalg.svd(cov)
 
     S = np.eye(3)
@@ -141,7 +139,7 @@ def _umeyama(src: np.ndarray, dst: np.ndarray, estimate_scale: bool) -> np.ndarr
     R = U @ S @ Vt
 
     if estimate_scale:
-        var_src = (src_c**2).sum() / n
+        var_src = (src_centered**2).sum() / n
         c = np.trace(np.diag(D) @ S) / var_src
     else:
         c = 1.0
@@ -189,7 +187,6 @@ def register_trans_rot(
     coords_trafo = coords_trafo.sel(label=common_labels).pint.dequantify()
     coords_target = coords_target.sel(label=common_labels).pint.dequantify()
 
-    # closed-form solution (Umeyama); the unit conversion is applied first
     src = coords_trafo.values * unit_scale_factor
     dst = coords_target.values
     trafo_opt = _umeyama(src, dst, estimate_scale=False) @ m_scale1([unit_scale_factor])
@@ -328,10 +325,9 @@ def register_trans_rot_isoscale(
     coords_trafo = coords_trafo.sel(label=common_labels).pint.dequantify()
     coords_target = coords_target.sel(label=common_labels).pint.dequantify()
 
-    # closed-form solution (Umeyama) with isotropic scale
-    src = coords_trafo.values
-    dst = coords_target.values
-    trafo_opt = _umeyama(src, dst, estimate_scale=True)
+    trafo_opt = _umeyama(
+        coords_trafo.values, coords_target.values, estimate_scale=True
+    )
 
     trafo_opt = cdc.affine_transform_from_numpy(
         trafo_opt,
