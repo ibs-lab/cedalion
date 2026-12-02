@@ -11,14 +11,14 @@ import cedalion.geometry.segmentation as segm
 SHAPE = (41, 41, 30)
 
 
-def _ball_mask(centre_k: float, radius: float):
-    """Boolean mask of a ball centred at (20, 20, centre_k), and its centre."""
+def _ball_mask(center_k: float, radius: float):
+    """Boolean mask of a ball centered at (20, 20, center_k), and its center."""
     ii, jj, kk = np.meshgrid(*[np.arange(s) for s in SHAPE], indexing="ij")
-    centre = np.array([20.0, 20.0, centre_k])
+    center = np.array([20.0, 20.0, center_k])
     distance = np.sqrt(
-        (ii - centre[0]) ** 2 + (jj - centre[1]) ** 2 + (kk - centre[2]) ** 2
+        (ii - center[0]) ** 2 + (jj - center[1]) ** 2 + (kk - center[2]) ** 2
     )
-    return distance <= radius, centre
+    return distance <= radius, center
 
 
 def _as_segmentation(mask):
@@ -29,9 +29,9 @@ def _as_segmentation(mask):
     )
 
 
-def _outward_fraction(mesh, centre):
-    face = (((mesh.triangles_center - centre) * mesh.face_normals).sum(1) > 0).mean()
-    vertex = (((mesh.vertices - centre) * mesh.vertex_normals).sum(1) > 0).mean()
+def _outward_fraction(mesh, center):
+    face = (((mesh.triangles_center - center) * mesh.face_normals).sum(1) > 0).mean()
+    vertex = (((mesh.vertices - center) * mesh.vertex_normals).sum(1) > 0).mean()
     return face, vertex
 
 
@@ -44,26 +44,26 @@ def _outward_fraction_by_mask(mesh, mask):
     the cut are judged by the tissue next to them.
     """
     mesh = trimesh.Trimesh(mesh.vertices, mesh.faces, process=False)
-    centres, normals = mesh.triangles_center, mesh.face_normals
+    centers, normals = mesh.triangles_center, mesh.face_normals
     values = mask.astype(float)
     sample = {"order": 1, "mode": "nearest"}
-    front = map_coordinates(values, (centres + 0.5 * normals).T, **sample)
-    back = map_coordinates(values, (centres - 0.5 * normals).T, **sample)
+    front = map_coordinates(values, (centers + 0.5 * normals).T, **sample)
+    back = map_coordinates(values, (centers - 0.5 * normals).T, **sample)
     return (front < back).mean()
 
 
-@pytest.mark.parametrize("centre_k", [15.0, 6.0], ids=["closed", "cut_by_border"])
-def test_surface_from_segmentation_faces_point_outward(centre_k):
+@pytest.mark.parametrize("center_k", [15.0, 6.0], ids=["closed", "cut_by_border"])
+def test_surface_from_segmentation_faces_point_outward(center_k):
     """Faces and vertex normals of an extracted ball surface point outward.
 
     A ball cut by the volume border gives an open surface, like a head with the neck
     cut off, which trimesh cannot orient by its volume. The orientation must hold
     after a transformation, which recomputes the vertex normals from the faces.
     """
-    mask, centre = _ball_mask(centre_k, radius=14.0)
+    mask, center = _ball_mask(center_k, radius=14.0)
     surface = segm.surface_from_segmentation(_as_segmentation(mask), ["s"])
 
-    face_outward, vertex_outward = _outward_fraction(surface.mesh, centre)
+    face_outward, vertex_outward = _outward_fraction(surface.mesh, center)
     assert face_outward > 0.95
     assert vertex_outward > 0.95
 
@@ -71,7 +71,7 @@ def test_surface_from_segmentation_faces_point_outward(centre_k):
         np.diag([2.0, 2.0, 2.0, 1.0]), "ijk", "ras", "1", "mm"
     )
     transformed = surface.fix_vertex_normals().apply_transform(t)
-    face_outward, vertex_outward = _outward_fraction(transformed.mesh, 2 * centre)
+    face_outward, vertex_outward = _outward_fraction(transformed.mesh, 2 * center)
     assert face_outward > 0.95
     assert vertex_outward > 0.95
 
@@ -79,8 +79,8 @@ def test_surface_from_segmentation_faces_point_outward(centre_k):
 def test_surface_from_segmentation_shell_faces_point_outward():
     """Faces of a shell cut by the volume border point out of the shell.
 
-    A single tissue such as the scalp is a shell. Its inner side faces the centre, so
-    the distance to the centre cannot judge it; the mask values on both sides of each
+    A single tissue such as the scalp is a shell. Its inner side faces the center, so
+    the distance to the center cannot judge it; the mask values on both sides of each
     face can.
     """
     outer, _ = _ball_mask(6.0, radius=14.0)
@@ -99,9 +99,9 @@ def test_fix_vertex_normals_inverts_winding():
     assert not inverted.is_watertight
 
     surface = cdc.TrimeshSurface(inverted, "ijk", cedalion.units.Unit("mm"))
-    centre = np.zeros(3)
-    assert _outward_fraction(surface.mesh, centre)[0] < 0.05
+    center = np.zeros(3)
+    assert _outward_fraction(surface.mesh, center)[0] < 0.05
 
     fixed = surface.fix_vertex_normals()
-    assert _outward_fraction(fixed.mesh, centre)[0] > 0.95
-    assert _outward_fraction(fixed.copy().mesh, centre)[1] > 0.95
+    assert _outward_fraction(fixed.mesh, center)[0] > 0.95
+    assert _outward_fraction(fixed.copy().mesh, center)[1] > 0.95
