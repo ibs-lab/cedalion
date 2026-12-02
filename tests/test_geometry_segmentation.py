@@ -1,28 +1,32 @@
 import numpy as np
 import pytest
+import trimesh
 import xarray as xr
+from scipy.ndimage import map_coordinates
 
 import cedalion
 import cedalion.dataclasses as cdc
 import cedalion.geometry.segmentation as segm
 
+SHAPE = (41, 41, 30)
 
-def _open_sphere_mask(centre_k: float):
-    """A sphere that is cut by the volume border, like a head with the neck cut off."""
-    shape = (41, 41, 30)
-    ii, jj, kk = np.meshgrid(*[np.arange(s) for s in shape], indexing="ij")
+
+def _ball_mask(centre_k: float, radius: float):
+    """Boolean mask of a ball centred at (20, 20, centre_k), and its centre."""
+    ii, jj, kk = np.meshgrid(*[np.arange(s) for s in SHAPE], indexing="ij")
     centre = np.array([20.0, 20.0, centre_k])
-    radius = 14.0
-    mask = (
-        np.sqrt((ii - centre[0]) ** 2 + (jj - centre[1]) ** 2 + (kk - centre[2]) ** 2)
-        <= radius
-    ).astype(np.uint8)
-    da = xr.DataArray(
-        mask[None],
+    distance = np.sqrt(
+        (ii - centre[0]) ** 2 + (jj - centre[1]) ** 2 + (kk - centre[2]) ** 2
+    )
+    return distance <= radius, centre
+
+
+def _as_segmentation(mask):
+    return xr.DataArray(
+        mask.astype(np.uint8)[None],
         dims=["segmentation_type", "i", "j", "k"],
         coords={"segmentation_type": ["s"]},
     )
-    return da, centre
 
 
 def _outward_fraction(mesh, centre):
@@ -31,23 +35,38 @@ def _outward_fraction(mesh, centre):
     return face, vertex
 
 
-@pytest.mark.parametrize("centre_k", [15.0, 6.0])
-def test_surface_from_segmentation_faces_point_outward(centre_k):
-    """Faces of extracted surfaces point outward, also for open (non-watertight) meshes.
+def _outward_fraction_by_mask(mesh, mask):
+    """Fraction of faces whose normal points from the mask into the background.
 
-    Regression test: trimesh.fix_normals cannot invert non-watertight meshes, so
-    surfaces of masks touching the volume border had inward winding. Vertex normals
-    recomputed from the faces (after copy()/apply_transform()) then pointed into the
-    head and the forward model launched photons away from it.
+    The interpolated mask is lower half a voxel in front of an outward face than half
+    a voxel behind it. The normals are computed from the winding of the faces. Beyond
+    the volume border the mask continues with its border values, so that faces at
+    the cut are judged by the tissue next to them.
     """
-    da, centre = _open_sphere_mask(centre_k)
-    surface = segm.surface_from_segmentation(da, ["s"])
+    mesh = trimesh.Trimesh(mesh.vertices, mesh.faces, process=False)
+    centres, normals = mesh.triangles_center, mesh.face_normals
+    values = mask.astype(float)
+    sample = {"order": 1, "mode": "nearest"}
+    front = map_coordinates(values, (centres + 0.5 * normals).T, **sample)
+    back = map_coordinates(values, (centres - 0.5 * normals).T, **sample)
+    return (front < back).mean()
+
+
+@pytest.mark.parametrize("centre_k", [15.0, 6.0], ids=["closed", "cut_by_border"])
+def test_surface_from_segmentation_faces_point_outward(centre_k):
+    """Faces and vertex normals of an extracted ball surface point outward.
+
+    A ball cut by the volume border gives an open surface, like a head with the neck
+    cut off, which trimesh cannot orient by its volume. The orientation must hold
+    after a transformation, which recomputes the vertex normals from the faces.
+    """
+    mask, centre = _ball_mask(centre_k, radius=14.0)
+    surface = segm.surface_from_segmentation(_as_segmentation(mask), ["s"])
 
     face_outward, vertex_outward = _outward_fraction(surface.mesh, centre)
     assert face_outward > 0.95
     assert vertex_outward > 0.95
 
-    # the orientation must survive a transformation (which recomputes the normals)
     t = cdc.affine_transform_from_numpy(
         np.diag([2.0, 2.0, 2.0, 1.0]), "ijk", "ras", "1", "mm"
     )
@@ -57,10 +76,22 @@ def test_surface_from_segmentation_faces_point_outward(centre_k):
     assert vertex_outward > 0.95
 
 
+def test_surface_from_segmentation_shell_faces_point_outward():
+    """Faces of a shell cut by the volume border point out of the shell.
+
+    A single tissue such as the scalp is a shell. Its inner side faces the centre, so
+    the distance to the centre cannot judge it; the mask values on both sides of each
+    face can.
+    """
+    outer, _ = _ball_mask(6.0, radius=14.0)
+    inner, _ = _ball_mask(6.0, radius=10.0)
+    shell = outer & ~inner
+    surface = segm.surface_from_segmentation(_as_segmentation(shell), ["s"])
+    assert _outward_fraction_by_mask(surface.mesh, shell) > 0.99
+
+
 def test_fix_vertex_normals_inverts_winding():
     """fix_vertex_normals orients an inverted mesh by its faces, not by its cache."""
-    import trimesh
-
     sphere = trimesh.creation.icosphere(subdivisions=3, radius=10.0)
     # remove a cap to make the mesh non-watertight and invert the winding
     keep = sphere.triangles_center[:, 2] < 8.0
