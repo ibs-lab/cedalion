@@ -366,11 +366,12 @@ class TrimeshSurface(Surface):
     def fix_vertex_normals(self):
         """Orient the mesh so that its normals point outward (away from the centroid).
 
-        If the majority of the vertex normals point inward, the face winding of the
-        mesh is inverted. This orientation is a property of the faces and survives
+        The mesh is copied without its cached normals, so the vertex normals are
+        computed from the faces. If the majority of them point inward, the face
+        winding is inverted. This orientation is a property of the faces and survives
         :meth:`copy` and :meth:`apply_transform`, which recompute the normals from
-        the faces. Remaining inward-pointing vertex normals (of inconsistently wound
-        meshes) are flipped in the cached vertex normals as before.
+        the faces. Vertex normals that still point inward, e.g. in concave regions,
+        are flipped in the cached vertex normals only.
 
         Returns:
             A new :class:`TrimeshSurface` with consistently outward-pointing
@@ -386,7 +387,6 @@ class TrimeshSurface(Surface):
             mesh = trimesh.Trimesh(mesh.vertices, mesh.faces[:, ::-1])
             projected_normals = (cog2vert * mesh.vertex_normals).sum(axis=1)
 
-        # again make sure, that normals face outside
         flip = np.where(projected_normals < 0, -1.0, 1.0)[:, None]
         flipped_normals = mesh.vertex_normals * flip
 
