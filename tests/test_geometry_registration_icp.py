@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import trimesh
 from scipy.spatial.transform import Rotation
 
@@ -6,9 +7,11 @@ import cedalion
 import cedalion.dataclasses as cdc
 import cedalion.geometry.registration as reg
 
+RADIUS = 90.0
 
-def _sphere_scalp(radius=90.0, subdivisions=4):
-    sphere = trimesh.creation.icosphere(subdivisions=subdivisions, radius=radius)
+
+def _sphere_scalp(subdivisions):
+    sphere = trimesh.creation.icosphere(subdivisions=subdivisions, radius=RADIUS)
     return cdc.TrimeshSurface(sphere, crs="ras", units=cedalion.units.mm)
 
 
@@ -18,68 +21,66 @@ def _labeled(points, labels, types, crs):
     )
 
 
-def test_register_icp_runs_and_reduces_loss():
-    """register_icp runs and improves the fit.
+def test_register_icp_returns_transforms_that_reduce_optode_error():
+    """register_icp returns one 4x4 transform per loss and reduces the optode error.
 
-    Regression test: the loss function called an xarray accessor on numpy arrays
-    and raised an AttributeError on the first iteration.
+    The probe is the sphere's landmarks and optodes, rotated by 10 degrees and
+    shifted. The last transform maps the optodes closer to their true positions
+    than the unregistered probe is.
     """
     rng = np.random.default_rng(0)
-    radius = 90.0
-    scalp = _sphere_scalp(radius)
+    scalp = _sphere_scalp(subdivisions=4)
 
     lm_labels = ["Nz", "Iz", "LPA", "RPA"]
-    lm = np.array([[0, radius, 0], [0, -radius, 0], [-radius, 0, 0], [radius, 0, 0]])
-    u = rng.normal(size=(20, 3))
-    u[:, 2] = np.abs(u[:, 2])
-    optodes = radius * u / np.linalg.norm(u, axis=1, keepdims=True)
+    lm_pos = np.array(
+        [[0, RADIUS, 0], [0, -RADIUS, 0], [-RADIUS, 0, 0], [RADIUS, 0, 0]]
+    )
+    directions = rng.normal(size=(20, 3))
+    directions[:, 2] = np.abs(directions[:, 2])
+    optodes = RADIUS * directions / np.linalg.norm(directions, axis=1, keepdims=True)
 
     R = Rotation.from_euler("z", 10, degrees=True).as_matrix()
     t = np.array([3.0, -3.0, 5.0])
-    probe = np.vstack([lm, optodes]) @ R.T + t
+    probe = np.vstack([lm_pos, optodes]) @ R.T + t
 
     labels = lm_labels + [f"S{i}" for i in range(20)]
     types = [cdc.PointType.LANDMARK] * 4 + [cdc.PointType.SOURCE] * 20
     geo3d = _labeled(probe, labels, types, "pos")
-    landmarks = _labeled(lm, lm_labels, [cdc.PointType.LANDMARK] * 4, "ras")
+    landmarks = _labeled(lm_pos, lm_labels, [cdc.PointType.LANDMARK] * 4, "ras")
 
+    # register_icp samples the optodes with the global random state
     np.random.seed(0)
     losses, trafos = reg.register_icp(
         scalp, landmarks, geo3d, niterations=20, random_sample_fraction=0.5
     )
 
-    # losses/trafos are appended whenever the fit improves
-    assert len(losses) >= 2
-    assert losses[-1] < losses[0]
+    assert len(trafos) == len(losses)
+    assert all(trafo.shape == (4, 4) for trafo in trafos)
+
     M = trafos[-1]
-    mapped = probe @ M[:3, :3].T + M[:3, 3]
-    rms_before = np.sqrt(((probe[4:] - optodes) ** 2).sum(1).mean())
-    rms_after = np.sqrt(((mapped[4:] - optodes) ** 2).sum(1).mean())
+    mapped = probe[4:] @ M[:3, :3].T + M[:3, 3]
+    rms_before = np.sqrt(((probe[4:] - optodes) ** 2).sum(axis=1).mean())
+    rms_after = np.sqrt(((mapped - optodes) ** 2).sum(axis=1).mean())
     assert rms_after < rms_before
 
 
-def test_spring_icp_converges_on_optode_displacement():
-    """Convergence is declared only when the optodes stop moving.
+def _grid_probe(probe_radius, stretch):
+    """3x3 grid of sources and detectors around Cz and five landmarks on the sphere.
 
-    Regression test: the criterion compared the (second order) surface-projection
-    distance with the tolerance, so the relaxation stopped after two iterations
-    with the springs far from their rest lengths.
+    The optodes lie on a sphere of radius probe_radius. With stretch, the nominal
+    distances are the optode distances times stretch; otherwise they are None.
     """
-    radius = 90.0
-    scalp = _sphere_scalp(radius, subdivisions=5)
-
     lm = {
-        "Nz": [0, radius, 0],
-        "Iz": [0, -radius, 0],
-        "LPA": [-radius, 0, 0],
-        "RPA": [radius, 0, 0],
-        "Cz": [0, 0, radius],
+        "Nz": [0, RADIUS, 0],
+        "Iz": [0, -RADIUS, 0],
+        "LPA": [-RADIUS, 0, 0],
+        "RPA": [RADIUS, 0, 0],
+        "Cz": [0, 0, RADIUS],
     }
     landmarks = _labeled(
         list(lm.values()), list(lm), [cdc.PointType.LANDMARK] * 5, "ras"
     )
 
-    # 3x3 grid of optodes around the vertex
     opt_labels, opt_pos, opt_types = [], [], []
     k = 0
     for i, th in enumerate(np.deg2rad([-20, 0, 20])):
@@ -92,7 +93,7 @@ def test_spring_icp_converges_on_optode_displacement():
             else:
                 opt_labels.append(f"D{k}")
                 opt_types.append(cdc.PointType.DETECTOR)
-            opt_pos.append(radius * p)
+            opt_pos.append(probe_radius * p)
             k += 1
 
     geo3d = _labeled(
@@ -101,19 +102,41 @@ def test_spring_icp_converges_on_optode_displacement():
         opt_types + [cdc.PointType.LANDMARK] * 5,
         "pos",
     )
-    positions = {lab: np.array(p) for lab, p in zip(opt_labels, opt_pos)}
+    positions = dict(zip(opt_labels, opt_pos))
+    max_channel_length = 40 * probe_radius / RADIUS
     channels = [
         (s, d)
         for s in opt_labels
         if s.startswith("S")
         for d in opt_labels
-        if d.startswith("D") and np.linalg.norm(positions[s] - positions[d]) < 40
+        if d.startswith("D")
+        and np.linalg.norm(positions[s] - positions[d]) < max_channel_length
     ]
-    # nominal distances 20 % longer than the actual ones
-    nominal = {
-        (s, d): 1.2 * float(np.linalg.norm(positions[s] - positions[d]))
-        for s, d in channels
-    }
+    nominal = None
+    if stretch is not None:
+        nominal = {
+            (s, d): stretch * float(np.linalg.norm(positions[s] - positions[d]))
+            for s, d in channels
+        }
+    return geo3d, landmarks, channels, nominal
+
+
+@pytest.mark.parametrize(
+    ("probe_radius", "stretch"),
+    [(RADIUS, 1.2), (RADIUS + 5.0, None)],
+    ids=["stretched_nominal_distances", "optodes_above_scalp"],
+)
+def test_spring_icp_relaxes_springs_to_rest_length(probe_radius, stretch):
+    """The relaxation continues until the springs are close to their rest lengths.
+
+    All 12 springs of the grid can reach their rest lengths on the sphere, so the
+    relaxed probe has zero spring errors. In the first case the rest lengths are
+    20 % longer than the optode distances. In the second the optodes lie 5 mm above
+    the scalp and nominal_distances is None, as in every caller: the projection onto
+    the scalp shortens all channels below their rest lengths.
+    """
+    scalp = _sphere_scalp(subdivisions=5)
+    geo3d, landmarks, channels, nominal = _grid_probe(probe_radius, stretch)
 
     _, result = reg.register_optodes_spring_icp(
         scalp,
@@ -121,13 +144,8 @@ def test_spring_icp_converges_on_optode_displacement():
         channels,
         landmarks,
         nominal_distances=nominal,
-        n_iter=400,
-        k_spring=1.0,
-        k_anchor=10.0,
-        step_size=0.1,
-        convergence_tol=0.01,
         initial_align_mode="trans_rot",
     )
 
-    assert result.n_iterations > 5
-    assert np.abs(result.spring_errors.values).mean() < 1.0
+    assert result.converged
+    assert np.abs(result.spring_errors.values).max() < 0.5
