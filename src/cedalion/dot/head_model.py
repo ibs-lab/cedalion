@@ -712,7 +712,9 @@ class TwoSurfaceHeadModel:
             convergence_tol: Early-stop threshold: halt when the maximum
                 displacement of an optode within one iteration (force step plus
                 projection onto the scalp) falls below this value (in scalp
-                units, typically mm).
+                units, typically mm). The displacement scales with
+                ``step_size``, so a smaller ``step_size`` stops farther from
+                the equilibrium.
             initial_align_mode: Global alignment method applied before
                 relaxation.  One of ``"general"`` (12-DOF full affine),
                 ``"trans_rot_isoscale"`` (7-DOF), ``"trans_rot"`` (6-DOF),

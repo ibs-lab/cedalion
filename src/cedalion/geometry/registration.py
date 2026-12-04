@@ -47,7 +47,9 @@ class SpringICPResult:
 
     snap_displacement_per_iter: np.ndarray
     """Maximum surface-projection displacement (over all optodes) per iteration.
-    Shape ``(n_iterations,)``.  Use as a convergence diagnostic."""
+    Shape ``(n_iterations,)``.  Convergence is judged by the maximum displacement
+    of an optode within one iteration (force step plus projection), not by this
+    value."""
 
     n_iterations: int
     """Number of iterations actually performed."""
@@ -506,8 +508,7 @@ def register_icp(
         tmp = coords_from[:, :3] @ M[:3, :3].T + M[:3, 3]
         return np.power(coords_to[:, :3] - tmp, 2).sum()
 
-    # translation, scales, rotation angles. Scales start at 1 (the bounds are
-    # (0.5, 1.5)).
+    # translation, scales (start at 1, inside their bounds), rotation angles
     params0 = np.array([0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0])
     current_params = params0.copy()
     best_loss = np.inf
@@ -899,7 +900,9 @@ def register_optodes_spring_icp(
             per iteration.  Reduce if the relaxation is unstable.
         convergence_tol: Stop early when the maximum displacement of an optode
             within one iteration (force step plus projection onto the surface)
-            is below this value (in scalp units).
+            is below this value (in scalp units). The displacement scales with
+            ``step_size``, so a smaller ``step_size`` stops farther from the
+            equilibrium.
         initial_align_mode: Phase-1 transform type.  One of
             ``"trans_rot_isoscale"`` (7 DOF, default), ``"trans_rot"``
             (6 DOF), ``"general"`` (12 DOF full affine), or ``"identity"`` (only
@@ -1057,11 +1060,7 @@ def register_optodes_spring_icp(
         max_snap = float(np.max(snap_dists))
         snap_displacement_per_iter.append(max_snap)
 
-        # Convergence is judged by how far the optodes moved in this iteration.
-        # The snap distance alone is not a measure of convergence: the forces are
-        # tangential to the surface, so the projection distance is only second
-        # order in the step length (s**2 / 2R on a sphere of radius R) and falls
-        # below any tolerance while the optodes still move by s per iteration.
+        # the forces are tangential, so the snap is only a small part of the movement
         max_displacement = float(
             np.max(np.linalg.norm(proj_pts - pos_before_step, axis=1))
         )
