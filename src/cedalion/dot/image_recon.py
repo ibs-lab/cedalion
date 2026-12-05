@@ -1841,19 +1841,17 @@ class ImageRecon:
 
         # maximum prior variance of the brain vertices for each chromophore
         is_brain = R_direct.is_brain.values
-        chromo = R_direct.chromo.values
+        flat_chromo = R_direct.chromo.values
         R_direct_max = xr.DataArray(
             [
-                R_direct.values[is_brain & (chromo == c)].max()
-                for c in conc2mua.chromo.values
+                R_direct.values[is_brain & (flat_chromo == chromo)].max()
+                for chromo in conc2mua.chromo.values
             ],
             dims=["chromo"],
             coords={"chromo": conc2mua.chromo.values},
         )
 
-        # Convert direct prior to indirect (OD space):
-        # mua_wl = sum_c eps[c, wl] * conc_c
-        # => Var(mua_wl) = sum_c eps[c, wl]^2 Var(conc_c)
+        # var(mua_wl) = sum_c eps[c, wl]^2 var(conc_c) for independent chromophores
         R_indirect_converted = xr.dot(conc2mua**2, R_direct_max, dim="chromo")
 
         lambda_R_indirect = []

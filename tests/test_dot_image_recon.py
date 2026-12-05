@@ -1,5 +1,6 @@
 import cedalion.dot as dot
 import cedalion.dot.forward_model as fwm
+import cedalion.nirs as nirs
 import cedalion.typing as cdt
 import numpy as np
 import xarray as xr
@@ -176,14 +177,12 @@ def test_gaussian_sbf_downsample_mesh_uses_mask_positionally():
 
 
 def test_compute_lambda_R_indirect(recon_data: ReconData):
-    """lambda_R_indirect converts the prior variance from conc. to absorption space.
+    """lambda_R_indirect scales the absorption prior to the concentration prior.
 
-    Regression test: the extinction coefficient matrix (chromo, wavelength) was
-    contracted over its wavelength axis instead of its chromophore axis.
+    Absorption at one wavelength is the sum over chromophores of extinction coefficient
+    times concentration. For independent chromophores its variance is the sum of the
+    squared extinction coefficients times the concentration variances.
     """
-    import cedalion.dot.forward_model as fwm
-    from cedalion import nirs
-
     lambda_R_conc = 1e-6
     recon = dot.ImageRecon(
         recon_data.Adot,
@@ -210,9 +209,9 @@ def test_compute_lambda_R_indirect(recon_data: ReconData):
     R_max = np.array([R_direct[:nv][is_brain].max(), R_direct[nv:][is_brain].max()])
 
     expected = []
-    for i_wl, wl in enumerate(Adot.wavelength.values):
+    for wl, E_wl in zip(Adot.wavelength.values, E.T):
         R_wl = prior_R(Adot.sel(wavelength=wl).transpose("channel", "vertex").values)
-        expected.append((E[:, i_wl] ** 2 @ R_max) / R_wl[is_brain].max())
+        expected.append((E_wl**2 @ R_max) / R_wl[is_brain].max())
 
     np.testing.assert_allclose(result.values, expected, rtol=1e-10)
 
