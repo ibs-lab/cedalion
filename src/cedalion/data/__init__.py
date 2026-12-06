@@ -87,6 +87,7 @@ DATASETS = pooch.create(
 
         # photogrammetry scans:
         "photogrammetry_example_scan.zip": "sha256:f4e4beb32a8217ba9f821edd8b5917a79ee88805a75a84a2aea9fac7b38ccbab",  # noqa: E501
+        "photogrammetry_scaniverse_example_scan.zip": "sha256:5e675c3dcc1b88f7ae56d4652c51ced34eb00476c7bbeb177c46d6fe68a438a7",  # noqa: E501
         "fingertappingDOT_photogrammetry.zip" : "sha256:2d0372902f49500dda8e8d3ef037e613286eda403cf4e8afd53820916353052f", # noqa: E501
 
         # fmt: on
@@ -307,6 +308,19 @@ def get_photogrammetry_example_scan():
     fname_snirf = [i for i in fnames if i.endswith(".snirf")][0]
     fname_montage = [i for i in fnames if i.endswith(".png")][0]
     return fname_scan, fname_snirf, fname_montage
+
+
+def get_photogrammetry_scaniverse_example_scan() -> str:
+    """Return the path to a textured Scaniverse head scan of a subject wearing a cap.
+
+    The vertex coordinates are in m with Y pointing up. The scan comes without
+    a snirf file and montage image; the anonymization example notebook
+    provides its landmarks.
+    """
+    fnames = DATASETS.fetch(
+        "photogrammetry_scaniverse_example_scan.zip", processor=pooch.Unzip()
+    )
+    return [i for i in fnames if i.endswith(".obj")][0]
 
 
 def get_fingertappingDOT_photogrammetry_scan():
