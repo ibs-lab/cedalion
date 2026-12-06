@@ -5,10 +5,15 @@ import os
 import numpy as np
 import pytest
 import trimesh
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
+
+from PIL import Image
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
 
 import cedalion
 import cedalion.dataclasses as cdc
+import cedalion.io
 from cedalion.errors import CRSMismatchError
 
 from cedalion.geometry.photogrammetry.anonymization import (
@@ -23,11 +28,14 @@ from cedalion.geometry.photogrammetry.anonymization import (
     revert_to_einstar_frame,
     save_anonymized_scan,
 )
+from cedalion.geometry.photogrammetry.anonymization.mask import (
+    _sanitize_texture_from_uv,
+)
 
 
 @pytest.fixture
 def simple_sphere_surface():
-    """Unit sphere as a minimal TrimeshSurface for geometry-only tests."""
+    """Sphere of radius 100 mm as a minimal TrimeshSurface for geometry-only tests."""
     sphere = trimesh.creation.icosphere(subdivisions=3, radius=100)
     return cdc.TrimeshSurface(
         mesh=sphere, crs="digitized", units=cedalion.units.millimeter
@@ -49,7 +57,7 @@ def head_like_surface():
 
 @pytest.fixture
 def axis_normalized_landmarks():
-    """5 anatomical landmarks in the post-orient_y_anterior frame (X=up, Y=ant, Z=left)."""
+    """Five landmarks in the post-orient_y_anterior frame (X=up, Y=ant, Z=left)."""
     coords = np.array([
         [0, 100, 0],     # Nz (anterior)
         [0, -100, 0],    # Iz (posterior)
@@ -64,6 +72,111 @@ def axis_normalized_landmarks():
         labels=["Nz", "Iz", "Cz", "LPA", "RPA"],
         types=[cdc.PointType.LANDMARK] * 5,
     )
+
+
+_LANDMARK_KEEP_RADIUS = 8.0
+
+
+def _ctf_axes(landmarks):
+    """CTF origin and axes (rows) from the landmarks, independent of align_to_ctf."""
+    lm = {lbl: landmarks.sel(label=lbl).pint.to("mm").pint.dequantify().values
+          for lbl in ("Nz", "Cz", "LPA", "RPA")}
+    origin = 0.5 * (lm["LPA"] + lm["RPA"])
+    y = (lm["LPA"] - lm["RPA"]) / np.linalg.norm(lm["LPA"] - lm["RPA"])
+    x = lm["Nz"] - origin
+    x = x - np.dot(x, y) * y
+    x /= np.linalg.norm(x)
+    z = np.cross(x, y)
+    z = z if np.dot(lm["Cz"] - origin, z) > 0 else -z
+    return origin, np.vstack([x, y, z])
+
+
+def _assert_face_deleted(surface_in, landmarks_in, surface_out, landmarks_out=None):
+    """Output is a subset of the input without vertices in the lower face region.
+
+    The region checked is anterior to the ear midpoint and below the height of
+    Nz, outside the landmark spheres. It lies inside the deletion region for
+    every cap height, because the cap edge is never below Nz.
+    """
+    v_in = np.asarray(surface_in.mesh.vertices)
+    v_out = np.asarray(surface_out.mesh.vertices)
+    dist, _ = cKDTree(v_in).query(v_out)
+    assert dist.max() < 1e-6
+
+    origin, axes = _ctf_axes(landmarks_in)
+    v_ctf = (v_out - origin) @ axes.T
+    lm_in = landmarks_in.pint.to("mm").pint.dequantify()
+    lm_ctf = (lm_in.values - origin) @ axes.T
+    nz_height = lm_ctf[list(lm_in.label.values).index("Nz"), 2]
+    near_landmark = (
+        np.linalg.norm(v_ctf[:, None] - lm_ctf[None], axis=2) < _LANDMARK_KEEP_RADIUS
+    ).any(axis=1)
+    in_lower_face = (v_ctf[:, 0] > 0) & (v_ctf[:, 2] < nz_height) & ~near_landmark
+    assert in_lower_face.sum() == 0
+    v_in_ctf = (v_in - origin) @ axes.T
+    assert ((v_in_ctf[:, 0] > 0) & (v_in_ctf[:, 2] < nz_height)).any()
+
+    if landmarks_out is not None:
+        for lbl in landmarks_in.label.values:
+            assert_allclose(
+                landmarks_out.sel(label=lbl).pint.to("mm").pint.dequantify().values,
+                landmarks_in.sel(label=lbl).pint.to("mm").pint.dequantify().values,
+                atol=1e-6,
+            )
+
+
+_ATLAS_CELL_PX = 8
+
+
+@pytest.fixture
+def textured_head_surface():
+    """Head-like mesh in which every face has its own UV triangle in an 8x8 px cell.
+
+    Each cell of the gray-level texture has its own value, so a cell identifies
+    its face. Vertices are not shared between faces.
+    """
+    sphere = trimesh.creation.icosphere(subdivisions=3, radius=100)
+    vertices = sphere.vertices.copy()
+    vertices[:, 0] *= 1.2
+    vertices[:, 1] *= 0.9
+    n_faces = len(sphere.faces)
+    n_cols = int(np.ceil(np.sqrt(n_faces)))
+    size = n_cols * _ATLAS_CELL_PX
+    corners = np.array([[1.5, 1.5], [6.5, 1.5], [1.5, 6.5]])
+    col, row = np.arange(n_faces) % n_cols, np.arange(n_faces) // n_cols
+    px = (np.stack([col, row], axis=1)[:, None, :] * _ATLAS_CELL_PX + corners[None])
+    uv = np.column_stack([px[..., 0].ravel() / size, 1.0 - px[..., 1].ravel() / size])
+    rng = np.random.default_rng(0)
+    levels = rng.integers(60, 250, n_faces).astype(np.uint8)
+    cell_image = np.zeros((n_cols, n_cols), np.uint8)
+    cell_image.ravel()[:n_faces] = levels
+    gray = np.kron(cell_image, np.ones((_ATLAS_CELL_PX, _ATLAS_CELL_PX), np.uint8))
+    image = Image.fromarray(np.repeat(gray[..., None], 3, axis=2))
+    mesh = trimesh.Trimesh(
+        vertices=vertices[sphere.faces].reshape(-1, 3),
+        faces=np.arange(3 * n_faces).reshape(-1, 3),
+        visual=trimesh.visual.TextureVisuals(uv=uv, image=image),
+        process=False,
+    )
+    return cdc.TrimeshSurface(mesh, crs="digitized", units=cedalion.units.mm)
+
+
+def _atlas_face_index(surface, uv):
+    """Input face index of each face, read from the UV cell of its centroid."""
+    size = surface.mesh.visual.material.image.size[0]
+    n_cols = size // _ATLAS_CELL_PX
+    centroid = uv[np.asarray(surface.mesh.faces)].mean(axis=1)
+    col = (centroid[:, 0] * size) // _ATLAS_CELL_PX
+    row = ((1.0 - centroid[:, 1]) * size) // _ATLAS_CELL_PX
+    return (row * n_cols + col).astype(int)
+
+
+def _atlas_centroid_pixels(uv_faces, size):
+    """Pixel (row, col) at the centroid of each face's UV triangle."""
+    centroid = uv_faces.mean(axis=1)
+    rows = ((1.0 - centroid[:, 1]) * size).astype(int)
+    cols = (centroid[:, 0] * size).astype(int)
+    return rows, cols
 
 
 def test_normalize_rotation_orthogonal(simple_sphere_surface):
@@ -97,18 +210,36 @@ def test_isolate_head_only_scan_unchanged(simple_sphere_surface):
 
 
 def test_isolate_reduces_count_with_body():
-    """Body sphere 400 mm away is removed; only the head sphere survives."""
-    sphere = trimesh.creation.icosphere(subdivisions=3, radius=100)
-    body = trimesh.creation.icosphere(subdivisions=3, radius=80)
-    body.vertices[:, 0] -= 400
-    combined = trimesh.util.concatenate([sphere, body])
+    """A torso connected to the head is cut off; every head vertex survives.
 
+    Head, neck and torso form one connected surface, so the largest-component
+    filter keeps all of it and only the sphere can remove the torso.
+    """
+    theta = np.linspace(0, 0.8 * np.pi, 40)
+    outline = np.vstack([
+        np.column_stack([100 * np.sin(theta), 100 * np.cos(theta)]),
+        [[55, -110], [55, -150], [200, -200], [200, -450], [0, -450]],
+    ])
+    # resample every 5 mm along the outline so head and torso are equally dense
+    segments = np.linalg.norm(np.diff(outline, axis=0), axis=1)
+    arc = np.concatenate([[0], np.cumsum(segments)])
+    samples = np.linspace(0, arc[-1], int(arc[-1] / 5.0) + 1)
+    profile = np.column_stack([np.interp(samples, arc, outline[:, i]) for i in (0, 1)])
+    body = trimesh.creation.revolve(profile, sections=48)
+    body.merge_vertices()
+    assert body.body_count == 1
+    vertices = np.asarray(body.vertices)[:, [2, 0, 1]]  # revolution axis -> X (up)
     surface = cdc.TrimeshSurface(
-        combined, crs="digitized", units=cedalion.units.millimeter
+        trimesh.Trimesh(vertices, body.faces, process=False),
+        crs="digitized",
+        units=cedalion.units.millimeter,
     )
     nasion = np.array([0, 100, 0])
     head_surface, _ = isolate_head(surface, nasion)
-    assert head_surface.nvertices < surface.nvertices
+
+    kept = np.asarray(head_surface.mesh.vertices)
+    assert (kept[:, 0] > -110).sum() == (vertices[:, 0] > -110).sum()
+    assert (kept[:, 0] < -300).sum() == 0
 
 
 def test_isolate_head_warns_when_sphere_misses(simple_sphere_surface, caplog):
@@ -309,7 +440,7 @@ def test_delete_preserves_crs_and_units(simple_sphere_surface):
 
 
 def test_revert_round_trip_with_align(simple_sphere_surface, axis_normalized_landmarks):
-    """align then revert recovers the original vertex positions."""
+    """Align then revert recovers the original vertex positions."""
     aligned_surface, aligned_lm, T = align_to_ctf(
         simple_sphere_surface, axis_normalized_landmarks
     )
@@ -319,6 +450,42 @@ def test_revert_round_trip_with_align(simple_sphere_surface, axis_normalized_lan
     assert_allclose(
         np.asarray(reverted_surface.mesh.vertices),
         np.asarray(simple_sphere_surface.mesh.vertices),
+        atol=1e-6,
+    )
+
+
+def test_revert_round_trip_with_rotation(head_like_surface, axis_normalized_landmarks):
+    """orient, align and revert recover vertices and landmarks after a 37 deg tilt."""
+    rotation = np.eye(4)
+    rotation[:3, :3] = Rotation.from_euler("x", 37, degrees=True).as_matrix()
+    surface = cdc.TrimeshSurface(
+        trimesh.Trimesh(
+            np.asarray(head_like_surface.mesh.vertices) @ rotation[:3, :3].T,
+            head_like_surface.mesh.faces,
+            process=False,
+        ),
+        crs="digitized",
+        units=cedalion.units.mm,
+    )
+    landmarks = axis_normalized_landmarks.points.apply_transform(rotation)
+    nasion = landmarks.sel(label="Nz").pint.dequantify().values
+
+    surface_n, _, R_normalize = orient_y_anterior(surface, nasion)
+    landmarks_n = landmarks.points.apply_transform(R_normalize)
+    surface_ctf, landmarks_ctf, T_align = align_to_ctf(surface_n, landmarks_n)
+    surface_rev, landmarks_rev = revert_to_einstar_frame(
+        surface_ctf, landmarks_ctf, R_normalize, T_align
+    )
+
+    assert not np.allclose(R_normalize, np.eye(4), atol=1e-3)
+    assert_allclose(
+        np.asarray(surface_rev.mesh.vertices),
+        np.asarray(surface.mesh.vertices),
+        atol=1e-6,
+    )
+    assert_allclose(
+        landmarks_rev.pint.dequantify().values,
+        landmarks.pint.dequantify().values,
         atol=1e-6,
     )
 
@@ -348,7 +515,7 @@ def test_revert_returns_digitized_crs(
 
 
 def test_save_raises_on_bad_extension(simple_sphere_surface, tmp_path):
-    """trimesh raises on extensions it cannot export."""
+    """Trimesh raises on extensions it cannot export."""
     out = str(tmp_path / "out.txt")
     with pytest.raises(ValueError, match="exporter not available"):
         save_anonymized_scan(simple_sphere_surface, out)
@@ -367,8 +534,12 @@ def test_anonymize_scan_on_textureless_surface(
 ):
     """End-to-end pipeline succeeds on a textureless mesh (no UV, no JPG)."""
     assert getattr(head_like_surface.mesh.visual, "uv", None) is None
-    surface_anon, _ = anonymize_scan(head_like_surface, axis_normalized_landmarks)
-    assert surface_anon.nvertices < head_like_surface.nvertices
+    surface_anon, landmarks_anon = anonymize_scan(
+        head_like_surface, axis_normalized_landmarks
+    )
+    _assert_face_deleted(
+        head_like_surface, axis_normalized_landmarks, surface_anon, landmarks_anon
+    )
     assert getattr(surface_anon.mesh.visual, "uv", None) is None
 
 
@@ -387,10 +558,67 @@ def test_save_anonymized_scan_ply(
     assert len(reloaded.vertices) == surface_anon.nvertices
 
 
-def test_anonymize_scan_reduces_vertices(head_like_surface, axis_normalized_landmarks):
-    """Anonymized surface has fewer vertices than the input (face region deleted)."""
-    surface_anon, _ = anonymize_scan(head_like_surface, axis_normalized_landmarks)
-    assert surface_anon.nvertices < head_like_surface.nvertices
+def test_anonymize_scan_deletes_face_keeps_rest(
+    head_like_surface, axis_normalized_landmarks
+):
+    """Surviving vertices are input vertices outside the face; landmarks unchanged."""
+    surface_anon, landmarks_anon = anonymize_scan(
+        head_like_surface, axis_normalized_landmarks
+    )
+    _assert_face_deleted(
+        head_like_surface, axis_normalized_landmarks, surface_anon, landmarks_anon
+    )
+
+
+def test_anonymize_scan_rigid_motion_invariant(
+    head_like_surface, axis_normalized_landmarks
+):
+    """Moving scan and landmarks rigidly moves the anonymized scan the same way.
+
+    The vertices get a 0.01 mm jitter: on the exact icosphere, vertices lie on
+    the mask's planes and flip side with rounding errors.
+    """
+    rng = np.random.default_rng(0)
+    jitter = rng.uniform(-0.01, 0.01, (head_like_surface.nvertices, 3))
+    head_like_surface = cdc.TrimeshSurface(
+        trimesh.Trimesh(
+            np.asarray(head_like_surface.mesh.vertices) + jitter,
+            head_like_surface.mesh.faces,
+            process=False,
+        ),
+        crs="digitized",
+        units=cedalion.units.mm,
+    )
+    reference, _ = anonymize_scan(head_like_surface, axis_normalized_landmarks)
+    for seed, up_axis in [(1, None), (2, "y"), (3, "z")]:
+        rotation = np.eye(4)
+        if up_axis is None:
+            rotation[:3, :3] = Rotation.random(random_state=seed).as_matrix()
+        else:  # X (up in the fixture) onto the given axis
+            rotation[:3, :3] = Rotation.align_vectors(
+                [[0, 1, 0] if up_axis == "y" else [0, 0, 1]], [[1, 0, 0]]
+            )[0].as_matrix()
+        rotation[:3, 3] = np.random.default_rng(seed).uniform(-300, 300, 3)
+        moved = cdc.TrimeshSurface(
+            trimesh.Trimesh(
+                np.asarray(head_like_surface.mesh.vertices) @ rotation[:3, :3].T
+                + rotation[:3, 3],
+                head_like_surface.mesh.faces,
+                process=False,
+            ),
+            crs="digitized",
+            units=cedalion.units.mm,
+        )
+        landmarks = axis_normalized_landmarks.points.apply_transform(rotation)
+
+        surface_anon, _ = anonymize_scan(moved, landmarks)
+
+        moved_back = (
+            np.asarray(surface_anon.mesh.vertices) - rotation[:3, 3]
+        ) @ rotation[:3, :3]
+        assert surface_anon.nvertices == reference.nvertices
+        dist, _ = cKDTree(np.asarray(reference.mesh.vertices)).query(moved_back)
+        assert dist.max() < 1e-6
 
 
 def test_anonymize_scan_converts_landmark_units(
@@ -412,6 +640,82 @@ def test_anonymize_scan_raises_on_surface_in_m(axis_normalized_landmarks):
     surface_m = cdc.TrimeshSurface(sphere, crs="digitized", units=cedalion.units.m)
     with pytest.raises(NotImplementedError, match="mm-scale"):
         anonymize_scan(surface_m, axis_normalized_landmarks.pint.to("m"))
+
+
+def test_delete_masked_vertices_keeps_uv_in_lockstep(textured_head_surface):
+    """Each surviving face keeps the positions and UVs of its input face."""
+    vertices = np.asarray(textured_head_surface.mesh.vertices)
+    mask = vertices[:, 1] > 30.0
+
+    result = delete_masked_vertices(textured_head_surface, mask)
+
+    uv_out = np.asarray(result.mesh.visual.uv)
+    assert len(uv_out) == result.nvertices
+    face_index = _atlas_face_index(result, uv_out)
+    faces_in = np.asarray(textured_head_surface.mesh.faces)
+    assert_allclose(
+        np.asarray(result.mesh.vertices)[np.asarray(result.mesh.faces)],
+        vertices[faces_in[face_index]],
+    )
+    assert_allclose(
+        uv_out[np.asarray(result.mesh.faces)],
+        np.asarray(textured_head_surface.mesh.visual.uv)[faces_in[face_index]],
+    )
+    expected = ~mask[faces_in].any(axis=1)
+    assert sorted(face_index) == np.flatnonzero(expected).tolist()
+
+
+def test_anonymize_scan_texture_and_obj_round_trip(
+    textured_head_surface, axis_normalized_landmarks, tmp_path
+):
+    """Faces keep their UVs; the texture is black where only deleted faces map.
+
+    Kept texels are unchanged before JPEG compression. Reading the .obj back
+    gives the same vertices, faces, UVs and image size.
+    """
+    surface_anon, landmarks_anon = anonymize_scan(
+        textured_head_surface, axis_normalized_landmarks
+    )
+    _assert_face_deleted(
+        textured_head_surface, axis_normalized_landmarks, surface_anon, landmarks_anon
+    )
+    uv_in = np.asarray(textured_head_surface.mesh.visual.uv)
+    uv_out = np.asarray(surface_anon.mesh.visual.uv)
+    assert len(uv_out) == surface_anon.nvertices
+    faces_in = np.asarray(textured_head_surface.mesh.faces)
+    kept = _atlas_face_index(surface_anon, uv_out)
+    assert_allclose(
+        np.asarray(surface_anon.mesh.vertices)[np.asarray(surface_anon.mesh.faces)],
+        np.asarray(textured_head_surface.mesh.vertices)[faces_in[kept]],
+        atol=1e-6,
+    )
+    deleted = np.setdiff1d(np.arange(len(faces_in)), kept)
+    assert len(deleted) > 0
+
+    out = str(tmp_path / "anon.obj")
+    written = save_anonymized_scan(surface_anon, out)
+    assert sorted(os.path.basename(p) for p in written) == [
+        "anon.jpg", "anon.mtl", "anon.obj"
+    ]
+    image_in = np.asarray(textured_head_surface.mesh.visual.material.image)
+    jpg = np.asarray(Image.open(tmp_path / "anon.jpg").convert("RGB")).astype(int)
+    size = image_in.shape[0]
+    rows, cols = _atlas_centroid_pixels(uv_in[faces_in[deleted]], size)
+    assert jpg[rows, cols].max() <= 8
+    sanitized = np.asarray(_sanitize_texture_from_uv(surface_anon.mesh))
+    rows, cols = _atlas_centroid_pixels(uv_in[faces_in[kept]], size)
+    assert_array_equal(sanitized[rows, cols], image_in[rows, cols])
+
+    reloaded = cedalion.io.read_einstar_obj(out)
+    assert reloaded.nvertices == surface_anon.nvertices
+    assert reloaded.nfaces == surface_anon.nfaces
+    assert_allclose(
+        np.asarray(reloaded.mesh.vertices),
+        np.asarray(surface_anon.mesh.vertices),
+        atol=1e-6,
+    )
+    assert_allclose(np.asarray(reloaded.mesh.visual.uv), uv_out, atol=1e-6)
+    assert reloaded.mesh.visual.material.image.size == (size, size)
 
 
 def test_anonymize_scan_returns_digitized_frame(
@@ -507,6 +811,8 @@ def test_full_anonymization_pipeline(
     out = str(tmp_path / "anon.obj")
     save_anonymized_scan(surface_anon_dig, out, strip_texture=True)
 
-    assert surface_anon.nvertices < surface_h.nvertices
+    _assert_face_deleted(
+        head_like_surface, axis_normalized_landmarks, surface_anon_dig
+    )
     assert surface_anon_dig.crs == "digitized"
     assert os.path.exists(out)
