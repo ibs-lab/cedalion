@@ -26,7 +26,6 @@ from .mask import (
 from .preprocessing import (
     align_to_ctf,
     isolate_head,
-    orient_y_anterior,
     revert_to_einstar_frame,
 )
 
@@ -47,16 +46,16 @@ def anonymize_scan(
 
     Steps (each is also exposed as a standalone function for inspection):
 
-    1. ``orient_y_anterior``: rotate around X so Y points anterior.
-    2. ``isolate_head``: strip body, shoulders, fragments.
-    3. ``align_to_ctf``: map into the CTF coordinate system.
-    4. ``detect_cap_boundary``: find the cap front edge along Z.
-    5. ``face_mask_from_landmarks``: union face region + ear spheres
+    1. ``isolate_head``: keep the sphere around the landmark head center,
+       which strips body and shoulders.
+    2. ``align_to_ctf``: map into the CTF coordinate system.
+    3. ``detect_cap_boundary``: find the cap front edge along Z.
+    4. ``face_mask_from_landmarks``: union face region + ear spheres
        (clamped below the cap), then carve out preservation spheres around
        each landmark and a midline nasion strip up to the cap.
-    6. ``delete_masked_vertices``: drop triangles touching any masked
+    5. ``delete_masked_vertices``: drop triangles touching any masked
        vertex, keeping UVs in sync.
-    7. (default) ``revert_to_einstar_frame``: return to ``crs="digitized"``
+    6. (default) ``revert_to_einstar_frame``: return to ``crs="digitized"``
        so the output matches ``read_einstar_obj``'s convention and can be
        fed to ``save_anonymized_scan`` and downstream co-registration.
 
@@ -68,8 +67,8 @@ def anonymize_scan(
             ``normalize_landmarks_labels``). Must share ``surface.crs``;
             the CRS string itself is arbitrary as long as both agree. Any
             length units; they are converted to ``surface.units``.
-        head_isolation_radius_mm: Sphere radius around the upper-head
-            centroid for ``isolate_head``.
+        head_isolation_radius_mm: Sphere radius around the landmark head
+            center for ``isolate_head``.
         ear_delete_radius_mm: sphere radius around LPA/RPA for the ear
             region of the deletion mask.
         landmark_keep_radius_mm: per-landmark preservation sphere radius
@@ -110,16 +109,10 @@ def anonymize_scan(
             "`surface.mesh.apply_scale(factor); surface.units = cedalion.units.mm`)."
         )
     landmarks = landmarks.pint.to(surface.units)
-    Nz_raw = landmarks.sel(label="Nz").pint.dequantify().values
 
-    surface_n, _, R_norm = orient_y_anterior(surface, Nz_raw)
-    # a rotation within one CRS: a plain 4x4 keeps the dim names unique
-    landmarks_n = landmarks.points.apply_transform(R_norm)
+    surface_iso, _ = isolate_head(surface, landmarks, radius=head_isolation_radius_mm)
 
-    Nz_n = landmarks_n.sel(label="Nz").pint.dequantify().values
-    surface_n, _ = isolate_head(surface_n, Nz_n, radius=head_isolation_radius_mm)
-
-    surface_h, landmarks_ctf, T_align = align_to_ctf(surface_n, landmarks_n)
+    surface_h, landmarks_ctf, T_align = align_to_ctf(surface_iso, landmarks)
 
     Nz, Iz, Cz, Lpa, Rpa = (landmarks_ctf.sel(label=lbl).pint.dequantify().values
                             for lbl in _REQUIRED_LABELS)
@@ -150,6 +143,4 @@ def anonymize_scan(
     if return_frame == "ctf":
         return surface_anon, landmarks_ctf
 
-    return revert_to_einstar_frame(
-        surface_anon, landmarks_ctf, R_norm, T_align
-    )
+    return revert_to_einstar_frame(surface_anon, landmarks_ctf, T_align)

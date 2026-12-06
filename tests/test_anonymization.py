@@ -24,7 +24,6 @@ from cedalion.geometry.photogrammetry.anonymization import (
     detect_cap_boundary,
     face_mask_from_landmarks,
     isolate_head,
-    orient_y_anterior,
     revert_to_einstar_frame,
     save_anonymized_scan,
 )
@@ -57,7 +56,7 @@ def head_like_surface():
 
 @pytest.fixture
 def axis_normalized_landmarks():
-    """Five landmarks in the post-orient_y_anterior frame (X=up, Y=ant, Z=left)."""
+    """Five landmarks in a frame with X=up, Y=anterior, Z=left."""
     coords = np.array([
         [0, 100, 0],     # Nz (anterior)
         [0, -100, 0],    # Iz (posterior)
@@ -72,6 +71,81 @@ def axis_normalized_landmarks():
         labels=["Nz", "Iz", "Cz", "LPA", "RPA"],
         types=[cdc.PointType.LANDMARK] * 5,
     )
+
+
+@pytest.fixture
+def head_torso_surface():
+    """Head sphere (r=100 mm), neck and torso as one connected surface; X=up.
+
+    The torso reaches 450 mm below the ear plane. Vertices are 5 mm apart along
+    the profile, so head and torso are equally dense.
+    """
+    theta = np.linspace(0, 0.8 * np.pi, 40)
+    outline = np.vstack([
+        np.column_stack([100 * np.sin(theta), 100 * np.cos(theta)]),
+        [[55, -110], [55, -150], [200, -200], [200, -450], [0, -450]],
+    ])
+    segments = np.linalg.norm(np.diff(outline, axis=0), axis=1)
+    arc = np.concatenate([[0], np.cumsum(segments)])
+    samples = np.linspace(0, arc[-1], int(arc[-1] / 5.0) + 1)
+    profile = np.column_stack([np.interp(samples, arc, outline[:, i]) for i in (0, 1)])
+    body = trimesh.creation.revolve(profile, sections=48)
+    body.merge_vertices()
+    assert body.body_count == 1
+    vertices = np.asarray(body.vertices)[:, [2, 0, 1]]  # revolution axis -> X (up)
+    return cdc.TrimeshSurface(
+        trimesh.Trimesh(vertices, body.faces, process=False),
+        crs="digitized",
+        units=cedalion.units.millimeter,
+    )
+
+
+@pytest.fixture
+def head_torso_landmarks():
+    """Landmarks on the head sphere of ``head_torso_surface``."""
+    return cdc.build_labeled_points(
+        np.array([
+            [0, 100, 0], [0, -100, 0], [100, 0, 0], [0, 0, 100], [0, 0, -100]
+        ], dtype=float),
+        crs="digitized",
+        units="mm",
+        labels=["Nz", "Iz", "Cz", "LPA", "RPA"],
+        types=[cdc.PointType.LANDMARK] * 5,
+    )
+
+
+# midpoint of Cz and the LPA-RPA midpoint of head_torso_landmarks
+_HEAD_TORSO_CENTER = np.array([50.0, 0.0, 0.0])
+_HEAD_TORSO_NECK_X = -110.0
+
+
+def _moved(surface, landmarks, rotation):
+    """Surface and landmarks moved by a 4x4 rigid transform."""
+    vertices = np.asarray(surface.mesh.vertices)
+    moved = cdc.TrimeshSurface(
+        trimesh.Trimesh(
+            vertices @ rotation[:3, :3].T + rotation[:3, 3],
+            surface.mesh.faces,
+            process=False,
+        ),
+        crs=surface.crs,
+        units=surface.units,
+    )
+    return moved, landmarks.points.apply_transform(rotation)
+
+
+def _rigid_motions():
+    """A random pose and two poses that put the fixtures' up axis (X) on Y and Z."""
+    for seed, up_axis in [(1, None), (2, "y"), (3, "z")]:
+        rotation = np.eye(4)
+        if up_axis is None:
+            rotation[:3, :3] = Rotation.random(random_state=seed).as_matrix()
+        else:
+            rotation[:3, :3] = Rotation.align_vectors(
+                [[0, 1, 0] if up_axis == "y" else [0, 0, 1]], [[1, 0, 0]]
+            )[0].as_matrix()
+        rotation[:3, 3] = np.random.default_rng(seed).uniform(-300, 300, 3)
+        yield rotation
 
 
 _LANDMARK_KEEP_RADIUS = 8.0
@@ -179,77 +253,75 @@ def _atlas_centroid_pixels(uv_faces, size):
     return rows, cols
 
 
-def test_normalize_rotation_orthogonal(simple_sphere_surface):
-    """Rotation matrix returned by orient_y_anterior is orthogonal."""
-    nasion = np.array([0, 50, 50])
-    _, _, R = orient_y_anterior(simple_sphere_surface, nasion)
-    assert R.shape == (4, 4)
-    assert_allclose(R @ R.T, np.eye(4), atol=1e-10)
+def test_isolate_head_only_scan_unchanged(
+    simple_sphere_surface, axis_normalized_landmarks
+):
+    """A head-only scan (no body) is returned unchanged."""
+    out, mask = isolate_head(simple_sphere_surface, axis_normalized_landmarks)
+    assert out is simple_sphere_surface
+    assert mask.all()
 
 
-def test_normalize_nasion_to_positive_y(simple_sphere_surface):
-    """After normalization the rotated nasion has a positive Y component."""
-    nasion = np.array([0, 50, 50])
-    _, rotated_nasion, _ = orient_y_anterior(simple_sphere_surface, nasion)
-    assert rotated_nasion[1] > 0
-
-
-def test_normalize_identity_when_aligned(simple_sphere_surface):
-    """No rotation is applied when the nasion already points along +Y."""
-    nasion = np.array([0, 100, 0])
-    _, rotated_nasion, R = orient_y_anterior(simple_sphere_surface, nasion)
-    assert_allclose(R, np.eye(4), atol=1e-6)
-    assert_allclose(rotated_nasion, nasion, atol=1e-6)
-
-
-def test_isolate_head_only_scan_unchanged(simple_sphere_surface):
-    """A head-only scan (no body) is returned with almost all vertices kept."""
-    nasion = np.array([0, 100, 0])
-    _, mask = isolate_head(simple_sphere_surface, nasion)
-    assert mask.mean() > 0.9
-
-
-def test_isolate_reduces_count_with_body():
-    """A torso connected to the head is cut off; every head vertex survives.
-
-    Head, neck and torso form one connected surface, so the largest-component
-    filter keeps all of it and only the sphere can remove the torso.
-    """
-    theta = np.linspace(0, 0.8 * np.pi, 40)
-    outline = np.vstack([
-        np.column_stack([100 * np.sin(theta), 100 * np.cos(theta)]),
-        [[55, -110], [55, -150], [200, -200], [200, -450], [0, -450]],
-    ])
-    # resample every 5 mm along the outline so head and torso are equally dense
-    segments = np.linalg.norm(np.diff(outline, axis=0), axis=1)
-    arc = np.concatenate([[0], np.cumsum(segments)])
-    samples = np.linspace(0, arc[-1], int(arc[-1] / 5.0) + 1)
-    profile = np.column_stack([np.interp(samples, arc, outline[:, i]) for i in (0, 1)])
-    body = trimesh.creation.revolve(profile, sections=48)
-    body.merge_vertices()
-    assert body.body_count == 1
-    vertices = np.asarray(body.vertices)[:, [2, 0, 1]]  # revolution axis -> X (up)
-    surface = cdc.TrimeshSurface(
-        trimesh.Trimesh(vertices, body.faces, process=False),
-        crs="digitized",
-        units=cedalion.units.millimeter,
-    )
-    nasion = np.array([0, 100, 0])
-    head_surface, _ = isolate_head(surface, nasion)
+def test_isolate_reduces_count_with_body(head_torso_surface, head_torso_landmarks):
+    """A torso connected to the head is cut off; every head vertex survives."""
+    vertices = np.asarray(head_torso_surface.mesh.vertices)
+    head_surface, mask = isolate_head(head_torso_surface, head_torso_landmarks)
 
     kept = np.asarray(head_surface.mesh.vertices)
-    assert (kept[:, 0] > -110).sum() == (vertices[:, 0] > -110).sum()
-    assert (kept[:, 0] < -300).sum() == 0
+    assert_array_equal(kept, vertices[mask])
+    n_head = (vertices[:, 0] > _HEAD_TORSO_NECK_X).sum()
+    assert (kept[:, 0] > _HEAD_TORSO_NECK_X).sum() == n_head
+    assert (np.linalg.norm(kept - _HEAD_TORSO_CENTER, axis=1) >= 220.0).sum() == 0
+    assert (vertices[:, 0] < -300).sum() > 0
 
 
-def test_isolate_head_warns_when_sphere_misses(simple_sphere_surface, caplog):
-    """A far-off nasion pushes the sphere off the mesh; isolate_head warns."""
-    far_nasion = np.array([-2000.0, 0.0, 0.0])
-    with caplog.at_level("WARNING", logger="cedalion"):
-        out, mask = isolate_head(simple_sphere_surface, far_nasion)
-    assert "matched only" in caplog.text
-    assert out is simple_sphere_surface
-    assert int(mask.sum()) < 100
+def test_isolate_head_cuts_torso_in_every_orientation(
+    head_torso_surface, head_torso_landmarks
+):
+    """The head is kept and the torso beyond the radius is cut in every pose."""
+    vertices = np.asarray(head_torso_surface.mesh.vertices)
+    n_head = (vertices[:, 0] > _HEAD_TORSO_NECK_X).sum()
+    for rotation in _rigid_motions():
+        moved, landmarks = _moved(head_torso_surface, head_torso_landmarks, rotation)
+        head_surface, _ = isolate_head(moved, landmarks)
+        kept = (
+            np.asarray(head_surface.mesh.vertices) - rotation[:3, 3]
+        ) @ rotation[:3, :3]
+        assert (kept[:, 0] > _HEAD_TORSO_NECK_X + 1e-6).sum() == n_head
+        assert (np.linalg.norm(kept - _HEAD_TORSO_CENTER, axis=1) >= 220.0).sum() == 0
+
+
+def test_isolate_head_keeps_separate_components(
+    head_like_surface, axis_normalized_landmarks
+):
+    """A separate mesh component inside the sphere, like an optode top, is kept."""
+    optode = trimesh.creation.icosphere(subdivisions=2, radius=5.0)
+    direction = np.array([0.8, -0.5, 0.3]) / np.linalg.norm([0.8, -0.5, 0.3])
+    # point on the head ellipsoid (semi-axes 120, 90, 100) in that direction
+    on_head = direction / np.linalg.norm(direction / [120.0, 90.0, 100.0])
+    optode.apply_translation(on_head + 10.0 * direction)
+    combined = trimesh.util.concatenate([head_like_surface.mesh, optode])
+    surface = cdc.TrimeshSurface(
+        trimesh.Trimesh(combined.vertices, combined.faces, process=False),
+        crs="digitized",
+        units=cedalion.units.mm,
+    )
+
+    isolated, _ = isolate_head(surface, axis_normalized_landmarks)
+    anonymized, _ = anonymize_scan(surface, axis_normalized_landmarks)
+
+    for result in (isolated, anonymized):
+        dist, _ = cKDTree(np.asarray(result.mesh.vertices)).query(optode.vertices)
+        assert (dist < 1e-6).sum() == len(optode.vertices)
+
+
+def test_isolate_head_raises_on_crs_mismatch(
+    simple_sphere_surface, axis_normalized_landmarks
+):
+    """Landmarks in another CRS than the surface are rejected."""
+    landmarks = axis_normalized_landmarks.rename({"digitized": "mri"})
+    with pytest.raises(CRSMismatchError):
+        isolate_head(simple_sphere_surface, landmarks)
 
 
 def test_align_origin_at_ear_midpoint(simple_sphere_surface, axis_normalized_landmarks):
@@ -445,7 +517,7 @@ def test_revert_round_trip_with_align(simple_sphere_surface, axis_normalized_lan
         simple_sphere_surface, axis_normalized_landmarks
     )
     reverted_surface, _ = revert_to_einstar_frame(
-        aligned_surface, aligned_lm, R_normalize=np.eye(4), T_align=T
+        aligned_surface, aligned_lm, T_align=T
     )
     assert_allclose(
         np.asarray(reverted_surface.mesh.vertices),
@@ -455,29 +527,20 @@ def test_revert_round_trip_with_align(simple_sphere_surface, axis_normalized_lan
 
 
 def test_revert_round_trip_with_rotation(head_like_surface, axis_normalized_landmarks):
-    """orient, align and revert recover vertices and landmarks after a 37 deg tilt."""
+    """Align and revert recover vertices and landmarks of a tilted, shifted scan."""
     rotation = np.eye(4)
     rotation[:3, :3] = Rotation.from_euler("x", 37, degrees=True).as_matrix()
-    surface = cdc.TrimeshSurface(
-        trimesh.Trimesh(
-            np.asarray(head_like_surface.mesh.vertices) @ rotation[:3, :3].T,
-            head_like_surface.mesh.faces,
-            process=False,
-        ),
-        crs="digitized",
-        units=cedalion.units.mm,
-    )
-    landmarks = axis_normalized_landmarks.points.apply_transform(rotation)
-    nasion = landmarks.sel(label="Nz").pint.dequantify().values
+    rotation[:3, 3] = [40.0, -25.0, 300.0]
+    surface, landmarks = _moved(head_like_surface, axis_normalized_landmarks, rotation)
 
-    surface_n, _, R_normalize = orient_y_anterior(surface, nasion)
-    landmarks_n = landmarks.points.apply_transform(R_normalize)
-    surface_ctf, landmarks_ctf, T_align = align_to_ctf(surface_n, landmarks_n)
+    surface_ctf, landmarks_ctf, T_align = align_to_ctf(surface, landmarks)
     surface_rev, landmarks_rev = revert_to_einstar_frame(
-        surface_ctf, landmarks_ctf, R_normalize, T_align
+        surface_ctf, landmarks_ctf, T_align
     )
 
-    assert not np.allclose(R_normalize, np.eye(4), atol=1e-3)
+    assert not np.allclose(
+        np.asarray(surface_ctf.mesh.vertices), np.asarray(surface.mesh.vertices)
+    )
     assert_allclose(
         np.asarray(surface_rev.mesh.vertices),
         np.asarray(surface.mesh.vertices),
@@ -498,7 +561,7 @@ def test_revert_raises_on_transposed_transform(
         simple_sphere_surface, axis_normalized_landmarks
     )
     with pytest.raises(CRSMismatchError, match="digitized"):
-        revert_to_einstar_frame(aligned_surface, aligned_lm, np.eye(4), T.transpose())
+        revert_to_einstar_frame(aligned_surface, aligned_lm, T.transpose())
 
 
 def test_revert_returns_digitized_crs(
@@ -508,9 +571,7 @@ def test_revert_returns_digitized_crs(
     aligned_surface, aligned_lm, T = align_to_ctf(
         simple_sphere_surface, axis_normalized_landmarks
     )
-    reverted_surface, _ = revert_to_einstar_frame(
-        aligned_surface, aligned_lm, np.eye(4), T
-    )
+    reverted_surface, _ = revert_to_einstar_frame(aligned_surface, aligned_lm, T)
     assert reverted_surface.crs == "digitized"
 
 
@@ -570,48 +631,37 @@ def test_anonymize_scan_deletes_face_keeps_rest(
     )
 
 
-def test_anonymize_scan_rigid_motion_invariant(
-    head_like_surface, axis_normalized_landmarks
-):
+@pytest.mark.parametrize(
+    "surface_name, landmarks_name",
+    [
+        ("head_like_surface", "axis_normalized_landmarks"),
+        ("head_torso_surface", "head_torso_landmarks"),
+    ],
+)
+def test_anonymize_scan_rigid_motion_invariant(surface_name, landmarks_name, request):
     """Moving scan and landmarks rigidly moves the anonymized scan the same way.
 
-    The vertices get a 0.01 mm jitter: on the exact icosphere, vertices lie on
+    The vertices get a 0.01 mm jitter: on the exact meshes, vertices lie on
     the mask's planes and flip side with rounding errors.
     """
+    surface = request.getfixturevalue(surface_name)
+    landmarks = request.getfixturevalue(landmarks_name)
     rng = np.random.default_rng(0)
-    jitter = rng.uniform(-0.01, 0.01, (head_like_surface.nvertices, 3))
-    head_like_surface = cdc.TrimeshSurface(
+    jitter = rng.uniform(-0.01, 0.01, (surface.nvertices, 3))
+    surface = cdc.TrimeshSurface(
         trimesh.Trimesh(
-            np.asarray(head_like_surface.mesh.vertices) + jitter,
-            head_like_surface.mesh.faces,
+            np.asarray(surface.mesh.vertices) + jitter,
+            surface.mesh.faces,
             process=False,
         ),
         crs="digitized",
         units=cedalion.units.mm,
     )
-    reference, _ = anonymize_scan(head_like_surface, axis_normalized_landmarks)
-    for seed, up_axis in [(1, None), (2, "y"), (3, "z")]:
-        rotation = np.eye(4)
-        if up_axis is None:
-            rotation[:3, :3] = Rotation.random(random_state=seed).as_matrix()
-        else:  # X (up in the fixture) onto the given axis
-            rotation[:3, :3] = Rotation.align_vectors(
-                [[0, 1, 0] if up_axis == "y" else [0, 0, 1]], [[1, 0, 0]]
-            )[0].as_matrix()
-        rotation[:3, 3] = np.random.default_rng(seed).uniform(-300, 300, 3)
-        moved = cdc.TrimeshSurface(
-            trimesh.Trimesh(
-                np.asarray(head_like_surface.mesh.vertices) @ rotation[:3, :3].T
-                + rotation[:3, 3],
-                head_like_surface.mesh.faces,
-                process=False,
-            ),
-            crs="digitized",
-            units=cedalion.units.mm,
-        )
-        landmarks = axis_normalized_landmarks.points.apply_transform(rotation)
+    reference, _ = anonymize_scan(surface, landmarks)
+    for rotation in _rigid_motions():
+        moved, moved_landmarks = _moved(surface, landmarks, rotation)
 
-        surface_anon, _ = anonymize_scan(moved, landmarks)
+        surface_anon, _ = anonymize_scan(moved, moved_landmarks)
 
         moved_back = (
             np.asarray(surface_anon.mesh.vertices) - rotation[:3, 3]
@@ -787,13 +837,10 @@ def test_anonymize_raises_when_mask_destroys_mesh(
 def test_full_anonymization_pipeline(
     head_like_surface, axis_normalized_landmarks, tmp_path
 ):
-    """End-to-end pipeline: normalize, isolate, align, mask, revert, save."""
-    nasion = axis_normalized_landmarks.pint.dequantify().sel(label="Nz").values
-    surface_n, nasion_n, R = orient_y_anterior(head_like_surface, nasion)
-    landmarks_n = axis_normalized_landmarks.points.apply_transform(R)
-    surface_n, _ = isolate_head(surface_n, nasion_n)
+    """End-to-end pipeline: isolate, align, mask, revert, save."""
+    surface_n, _ = isolate_head(head_like_surface, axis_normalized_landmarks)
 
-    surface_h, landmarks_n, T_ctf = align_to_ctf(surface_n, landmarks_n)
+    surface_h, landmarks_n, T_ctf = align_to_ctf(surface_n, axis_normalized_landmarks)
     verts = np.asarray(surface_h.mesh.vertices)
     lm_n = landmarks_n.pint.dequantify()
     Nz = lm_n.sel(label="Nz").values
@@ -804,9 +851,7 @@ def test_full_anonymization_pipeline(
     cap_z = detect_cap_boundary(verts, Nz, Cz, Lpa, Rpa)
     mask, _ = face_mask_from_landmarks(verts, Nz, Lpa, Rpa, cap_z=cap_z)
     surface_anon = delete_masked_vertices(surface_h, mask)
-    surface_anon_dig, _ = revert_to_einstar_frame(
-        surface_anon, landmarks_n, R, T_ctf
-    )
+    surface_anon_dig, _ = revert_to_einstar_frame(surface_anon, landmarks_n, T_ctf)
 
     out = str(tmp_path / "anon.obj")
     save_anonymized_scan(surface_anon_dig, out, strip_texture=True)

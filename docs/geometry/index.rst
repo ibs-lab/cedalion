@@ -27,23 +27,20 @@ five landmarks and it returns the anonymized surface plus landmarks, ready for
 can re-run or inspect a single stage without reimplementing the chain.
 :func:`anonymize_scan` chains the following steps:
 
-1. :func:`orient_y_anterior` rotates the mesh around the scanner's gravity axis
-   so Y points anterior, inferred from the nasion against the upper-head
-   centroid.
-2. :func:`isolate_head` strips shoulders, body, and loose fragments with a
-   sphere around the upper-head centroid, intersected with the largest
-   connected component.
-3. :func:`align_to_ctf` maps the mesh and landmarks into the CTF coordinate
+1. :func:`isolate_head` strips shoulders and body with a sphere around the head
+   center, the midpoint of Cz and the LPA-RPA midpoint. The center comes from
+   the landmarks, so this works in any orientation of the scan.
+2. :func:`align_to_ctf` maps the mesh and landmarks into the CTF coordinate
    system (+X anterior, +Y left, +Z up, origin at the LPA-RPA midpoint).
    Degenerate landmarks (LPA equal to RPA, or Nz on the LPA-RPA line) raise a
    ``ValueError`` instead of producing a silent NaN transform.
-4. :func:`detect_cap_boundary` finds the Z height where the EEG cap front edge
+3. :func:`detect_cap_boundary` finds the Z height where the EEG cap front edge
    sits so the mask can be clamped below it, with a failsafe for flush caps.
    Tune it through :class:`CapDetectionParams`.
-5. :func:`face_mask_from_landmarks` unions the forward face region with two ear
+4. :func:`face_mask_from_landmarks` unions the forward face region with two ear
    spheres, both clamped below the cap, then carves out preservation spheres
    around each landmark and a midline nasion strip.
-6. :func:`delete_masked_vertices` drops the masked triangles and
+5. :func:`delete_masked_vertices` drops the masked triangles and
    :func:`revert_to_einstar_frame` maps the result back into the scanner
    coordinate system.
 

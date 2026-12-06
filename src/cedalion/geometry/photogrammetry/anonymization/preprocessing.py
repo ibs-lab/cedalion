@@ -1,14 +1,12 @@
-"""Preprocessing: Y-anterior orientation, head isolation, and CTF alignment.
+"""Preprocessing: head isolation and CTF alignment.
 
-Gets a raw Einstar photogrammetry scan into a standard reference CRS suitable for
-landmark detection and mask building:
+Gets a photogrammetry scan into a standard reference CRS suitable for mask
+building:
 
-- ``orient_y_anterior`` rotates around X so Y points anterior (preliminary,
-  used before head isolation).
-- ``isolate_head`` strips body/shoulders/chair and disconnected fragments.
+- ``isolate_head`` keeps the part of the scan around the landmark head center
+  and strips body, shoulders and chair.
 - ``align_to_ctf`` maps the scan into the CTF coordinate system
-  (ALS: +X=anterior, +Y=left, +Z=up, origin at the LPA-RPA midpoint) once all 5
-  landmarks are available.
+  (ALS: +X=anterior, +Y=left, +Z=up, origin at the LPA-RPA midpoint).
 """
 
 import logging
@@ -23,123 +21,67 @@ from ._utils import (
     _REQUIRED_LABELS,
     _apply_affine,
     _ear_midpoint,
-    _largest_component_mask,
     _rebuild_mesh,
     _reindex_faces,
-    _upper_head_centroid,
 )
 
 logger = logging.getLogger("cedalion")
 
 
 @cdc.validate_schemas
-def orient_y_anterior(
-    surface: cdc.TrimeshSurface,
-    nasion: np.ndarray,
-) -> tuple[cdc.TrimeshSurface, np.ndarray, np.ndarray]:
-    """Rotate mesh around X-axis so Y=anterior (toward face), Z=left.
-
-    The Einstar scanner fixes X=up (gravity-based) but leaves Y/Z arbitrary
-    per scan. The forward direction is inferred from the nasion against the
-    upper-head centroid.
-
-    Args:
-        surface: TrimeshSurface in raw Einstar coordinates.
-        nasion: Nasion position as numpy array of shape (3,), in mm, in the
-            raw Einstar CRS (matching ``surface``).
-
-    Returns:
-        Tuple of (rotated_surface, rotated_nasion, rotation_matrix).
-        ``rotated_nasion`` is in the same units as the input. The 4x4
-        ``rotation_matrix`` carries no translation and is suitable for
-        ``LabeledPoints.points.apply_transform`` directly.
-    """
-    vertices = surface.mesh.vertices
-
-    centroid, _ = _upper_head_centroid(np.asarray(vertices))
-    angle = np.arctan2(nasion[2] - centroid[2], nasion[1] - centroid[1])
-    cos_a = np.cos(-angle)
-    sin_a = np.sin(-angle)
-    R = np.eye(4)
-    R[:3, :3] = np.array([
-        [1.0, 0.0, 0.0],
-        [0.0, cos_a, -sin_a],
-        [0.0, sin_a, cos_a],
-    ])
-
-    new_mesh = _rebuild_mesh(
-        surface.mesh,
-        vertices=vertices @ R[:3, :3].T,
-        faces=surface.mesh.faces,
-    )
-    rotated_surface = cdc.TrimeshSurface(new_mesh, crs=surface.crs, units=surface.units)
-
-    rotated_nasion = R[:3, :3] @ nasion
-
-    logger.debug(
-        f"orient_y_anterior: rotated {np.degrees(angle):.1f}deg around X. "
-        f"Y now points anterior."
-    )
-
-    return rotated_surface, rotated_nasion, R
-
-
-@cdc.validate_schemas
 def isolate_head(
     surface: cdc.TrimeshSurface,
-    nasion: np.ndarray,
+    landmarks: cdt.LabeledPoints,
     radius: float = 220.0,
 ) -> tuple[cdc.TrimeshSurface, np.ndarray]:
     """Remove shoulders, body, and chair; keep only the head.
 
-    Uses a sphere centered on the upper-head centroid. The radius is
-    chosen to capture the full head (~180mm wide x 230mm tall) while
-    excluding shoulders and body. Scans that are already head-only are
-    returned unchanged (the sphere just contains everything).
-
-    The surface must be Y-anterior-oriented first (X=up, Y=anterior, Z=left).
+    Keeps the faces whose three vertices lie within ``radius`` of the head
+    center, the midpoint of Cz and the LPA-RPA midpoint. The center comes from
+    the landmarks alone, so the result doesn't depend on the orientation of the
+    scan. Separate mesh components inside the sphere, such as optode tops, are
+    kept.
 
     Args:
-        surface: Y-anterior-oriented TrimeshSurface (post ``orient_y_anterior``).
-        nasion: Nasion position as numpy array of shape (3,), in mm,
-            in the Y-anterior-oriented CRS (matching ``surface``).
-        radius: Sphere radius in mm (default 220). A human head has
-            ~90mm radius; 220mm adds margin for ears and jaw.
+        surface: TrimeshSurface in any CRS.
+        landmarks: LabeledPoints with the canonical labels Cz, LPA and RPA (see
+            ``normalize_landmarks_labels``) in the CRS of ``surface``. They are
+            converted to ``surface.units``.
+        radius: Sphere radius in the units of ``surface`` (default 220 mm). A
+            human head has a radius of about 90 mm; 220 mm adds margin for the
+            ears and the jaw.
 
     Returns:
-        Tuple of (head_surface, head_mask). head_mask is a boolean
-        array of shape (n_vertices,) indicating which original
-        vertices were kept.
+        Tuple of (head_surface, head_mask). head_mask is a boolean array of
+        shape (n_vertices,) indicating which original vertices were kept. If
+        every vertex is kept, head_surface is the input surface.
+
+    Raises:
+        CRSMismatchError: If surface and landmarks are in different CRSs.
+        ValueError: If Cz, LPA or RPA is missing.
     """
+    if surface.crs != landmarks.points.crs:
+        raise CRSMismatchError.unexpected_crs(surface.crs, landmarks.points.crs)
+    missing = {"Cz", "LPA", "RPA"} - set(landmarks["label"].values.tolist())
+    if missing:
+        raise ValueError(f"Missing landmarks for head isolation: {missing}")
+
+    landmarks = landmarks.pint.to(surface.units).pint.dequantify()
+    ear_midpoint = _ear_midpoint(
+        landmarks.sel(label="LPA").values, landmarks.sel(label="RPA").values
+    )
+    center = 0.5 * (ear_midpoint + landmarks.sel(label="Cz").values)
+
     vertices = np.asarray(surface.mesh.vertices)
     faces = np.asarray(surface.mesh.faces)
-
-    center, x_max = _upper_head_centroid(vertices)
-    midpoint_x = (x_max + nasion[0]) / 2.0
-    center[0] = min(center[0], midpoint_x)
-
-    dist = np.linalg.norm(vertices - center, axis=1)
-    head_mask = dist < radius
-
-    head_mask = head_mask & _largest_component_mask(surface.mesh)
-
-    if head_mask.mean() > 0.95:
-        logger.debug(
-            f"Head isolation: sphere contains {head_mask.mean()*100:.0f}% "
-            f"of vertices -- scan is already head-only."
-        )
-        return surface, head_mask
-
-    if head_mask.sum() < 100:
-        logger.warning(
-            f"Head isolation: sphere matched only {int(head_mask.sum())} "
-            f"vertices out of {len(vertices)}. Likely a centroid/radius "
-            f"mismatch (check nasion alignment). Returning input unchanged."
-        )
-        return surface, head_mask
-
-    face_mask = head_mask[faces].all(axis=1)
+    in_sphere = np.linalg.norm(vertices - center, axis=1) < radius
+    face_mask = in_sphere[faces].all(axis=1)
     new_verts, new_faces, kept_vidx = _reindex_faces(vertices, faces, face_mask)
+
+    head_mask = np.zeros(len(vertices), dtype=bool)
+    head_mask[kept_vidx] = True
+    if head_mask.all():
+        return surface, head_mask
 
     new_mesh = _rebuild_mesh(
         surface.mesh,
@@ -147,16 +89,11 @@ def isolate_head(
         faces=new_faces,
         vertex_index=kept_vidx,
     )
-
-    head_surface = cdc.TrimeshSurface(
-        new_mesh, crs=surface.crs, units=surface.units
-    )
+    head_surface = cdc.TrimeshSurface(new_mesh, crs=surface.crs, units=surface.units)
 
     logger.debug(
-        f"Head isolation: {len(vertices):,} -> {len(new_verts):,} vertices "
-        f"({len(vertices) - len(new_verts):,} removed), "
-        f"center=[{center[0]:.0f},{center[1]:.0f},{center[2]:.0f}], "
-        f"radius={radius:.0f}mm"
+        f"Head isolation: {len(vertices):,} -> {len(new_verts):,} vertices, "
+        f"radius={radius:.0f} {surface.units}"
     )
 
     return head_surface, head_mask
@@ -179,8 +116,8 @@ def align_to_ctf(
     The returned surface and landmarks carry ``crs="ctf"``.
 
     Args:
-        surface: Y-anterior-oriented TrimeshSurface (post ``orient_y_anterior`` and
-            ``isolate_head``). Labels must already be canonicalized via
+        surface: TrimeshSurface in any CRS, typically after ``isolate_head``.
+            Labels must already be canonicalized via
             ``normalize_landmarks_labels``.
         landmarks: LabeledPoints with canonical labels Nz, Iz, Cz, LPA, RPA
             (matching the surface CRS).
@@ -268,15 +205,13 @@ def align_to_ctf(
 def revert_to_einstar_frame(
     surface: cdc.TrimeshSurface,
     landmarks: cdt.LabeledPoints,
-    R_normalize: np.ndarray,
     T_align: cdt.AffineTransform,
 ) -> tuple[cdc.TrimeshSurface, cdt.LabeledPoints]:
     """Map an aligned surface and landmarks back into the raw Einstar CRS.
 
-    Inverse of ``orient_y_anterior`` composed with ``align_to_ctf``,
-    so the returned mesh and landmarks land back in the CRS the original
-    ``align_to_ctf`` was called from (i.e. ``T_align.dims[1]``),
-    matching ``read_einstar_obj``'s output.
+    Applies the inverse of ``T_align``, so the returned mesh and landmarks land
+    back in the CRS the original ``align_to_ctf`` was called from (i.e.
+    ``T_align.dims[1]``), matching ``read_einstar_obj``'s output.
 
     Note that ``isolate_head`` is not invertible: the returned mesh is still
     head-only even though its coordinates are in the original CRS.
@@ -285,9 +220,6 @@ def revert_to_einstar_frame(
         surface: TrimeshSurface in the CTF CRS (post
             ``align_to_ctf``, optionally after masking).
         landmarks: LabeledPoints in the CTF CRS.
-        R_normalize: 4x4 rotation returned by ``orient_y_anterior`` (a same-CRS
-            pre-rotation, so it stays as raw numpy rather than an
-            :class:`~cedalion.typing.AffineTransform`).
         T_align: :class:`~cedalion.typing.AffineTransform` returned by
             ``align_to_ctf``, with dims ``[ctf, source_crs]``.
 
@@ -313,17 +245,11 @@ def revert_to_einstar_frame(
         to_units=units_str,
     )
 
-    # R_normalize is a pure rotation (no translation), so its inverse equals
-    # its transpose.
-    R_inv4 = R_normalize.T
-
-    landmarks_unaligned = landmarks.points.apply_transform(T_align_inv)
-    raw_landmarks = landmarks_unaligned.points.apply_transform(R_inv4)
+    raw_landmarks = landmarks.points.apply_transform(T_align_inv)
 
     # Mesh stays on _apply_affine + _rebuild_mesh per the texture-preservation
     # contract documented in _rebuild_mesh and _copy_visual.
-    M_total = R_inv4 @ np.linalg.inv(M_align)
-    raw_verts = _apply_affine(np.asarray(surface.mesh.vertices), M_total)
+    raw_verts = _apply_affine(np.asarray(surface.mesh.vertices), np.linalg.inv(M_align))
     new_mesh = _rebuild_mesh(
         surface.mesh,
         vertices=raw_verts,

@@ -1,7 +1,6 @@
 """Face anonymization for photogrammetry scans."""
 
 from .preprocessing import (
-    orient_y_anterior,
     isolate_head,
     align_to_ctf,
     revert_to_einstar_frame,
