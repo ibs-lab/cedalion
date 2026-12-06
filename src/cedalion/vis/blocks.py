@@ -324,10 +324,7 @@ def plot_surface(
             elif len(set(labels)) != len(landmark_labels):
                 print("Warning: Some labels are repeated!")
 
-            # Build the array the same way cedalion.io.load_tsv does, so that
-            # picked and loaded landmarks are interchangeable. The picked
-            # coordinates are raw mesh coordinates, hence they carry the CRS
-            # and the units of the plotted surface.
+            # picked points are mesh coordinates: CRS and units of the surface
             landmarks = cdc.build_labeled_points(
                 np.vstack(picked_points) if picked_points else None,
                 crs=surface.crs,

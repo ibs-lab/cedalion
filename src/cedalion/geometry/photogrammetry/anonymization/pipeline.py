@@ -101,9 +101,6 @@ def anonymize_scan(
     if missing:
         raise ValueError(f"Missing landmarks for anonymization: {missing}")
 
-    # The pipeline math is intrinsic to the point positions; the CRS string
-    # itself doesn't matter, but surface and landmarks must agree on it so we
-    # don't silently mix coordinate systems.
     if surface.crs != landmarks.points.crs:
         raise CRSMismatchError.unexpected_crs(surface.crs, landmarks.points.crs)
     if surface.units != units.mm:
@@ -116,9 +113,7 @@ def anonymize_scan(
     Nz_raw = landmarks.sel(label="Nz").pint.dequantify().values
 
     surface_n, _, R_norm = orient_y_anterior(surface, Nz_raw)
-    # orient_y_anterior is a pre-rotation within the same CRS, not a CRS change,
-    # so we pass the raw 4x4 to apply_transform (the AffineTransform wrapper
-    # would produce a DataArray with duplicated CRS dim names).
+    # a rotation within one CRS: a plain 4x4 keeps the dim names unique
     landmarks_n = landmarks.points.apply_transform(R_norm)
 
     Nz_n = landmarks_n.sel(label="Nz").pint.dequantify().values

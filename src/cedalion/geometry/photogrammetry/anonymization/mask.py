@@ -33,7 +33,7 @@ logger = logging.getLogger("cedalion")
 class CapDetectionParams:
     """Parameters for :func:`detect_cap_boundary`.
 
-    Distances are in millimetres; ``foot_grad_threshold`` is dimensionless
+    Distances are in millimeters; ``foot_grad_threshold`` is dimensionless
     (a slope dX/dZ).
 
     Attributes:

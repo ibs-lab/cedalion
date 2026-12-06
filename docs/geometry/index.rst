@@ -68,7 +68,8 @@ A minimal run:
        save_anonymized_scan,
    )
 
-   surface, landmarks = cedalion.io.read_einstar_obj("scan.obj")
+   surface = cedalion.io.read_einstar_obj("scan.obj")
+   landmarks = cedalion.io.load_tsv("landmarks.tsv", crs="digitized", units="mm")
    surface_anon, landmarks_anon = anonymize_scan(surface, landmarks)
 
    # For a textured .obj this writes scan_anon.obj + .mtl + a sanitized .jpg
@@ -80,4 +81,4 @@ Examples
 
 .. nbgallery::
 
-   ../examples/head_models/53_photogrammetry_anonymization
+   ../examples/head_models/55_photogrammetry_anonymization
