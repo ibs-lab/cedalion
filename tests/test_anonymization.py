@@ -56,11 +56,11 @@ def head_like_surface():
 
 @pytest.fixture
 def axis_normalized_landmarks():
-    """Five landmarks in a frame with X=up, Y=anterior, Z=left."""
+    """Five landmarks on ``head_like_surface``; X=up, Y=anterior, Z=left."""
     coords = np.array([
-        [0, 100, 0],     # Nz (anterior)
-        [0, -100, 0],    # Iz (posterior)
-        [100, 0, 0],     # Cz (top, +X)
+        [0, 90, 0],      # Nz (anterior)
+        [0, -90, 0],     # Iz (posterior)
+        [120, 0, 0],     # Cz (top, +X)
         [0, 0, 100],     # LPA (left, +Z)
         [0, 0, -100],    # RPA (right, -Z)
     ], dtype=float)
@@ -690,6 +690,45 @@ def test_anonymize_scan_raises_on_surface_in_m(axis_normalized_landmarks):
     surface_m = cdc.TrimeshSurface(sphere, crs="digitized", units=cedalion.units.m)
     with pytest.raises(NotImplementedError, match="mm-scale"):
         anonymize_scan(surface_m, axis_normalized_landmarks.pint.to("m"))
+
+
+def _landmarks_off_surface(surface, landmarks, distance):
+    """Landmarks snapped to their nearest vertex and moved along its normal."""
+    lm = landmarks.pint.dequantify()
+    _, idx = cKDTree(np.asarray(surface.mesh.vertices)).query(lm.values)
+    moved = (
+        np.asarray(surface.mesh.vertices)[idx]
+        + distance * np.asarray(surface.mesh.vertex_normals)[idx]
+    )
+    return cdc.build_labeled_points(
+        moved,
+        crs=surface.crs,
+        units="mm",
+        labels=list(lm.label.values),
+        types=[cdc.PointType.LANDMARK] * len(moved),
+    )
+
+
+def test_anonymize_scan_raises_on_landmarks_off_surface(
+    head_like_surface, axis_normalized_landmarks
+):
+    """Landmarks 11 mm off a convex scan are rejected, 9 mm off are accepted."""
+    far = _landmarks_off_surface(head_like_surface, axis_normalized_landmarks, 11.0)
+    with pytest.raises(ValueError, match=r"Nz 11\.0 mm"):
+        anonymize_scan(head_like_surface, far)
+
+    near = _landmarks_off_surface(head_like_surface, axis_normalized_landmarks, 9.0)
+    surface_anon, _ = anonymize_scan(head_like_surface, near)
+    _assert_face_deleted(head_like_surface, near, surface_anon)
+
+
+def test_anonymize_scan_raises_on_landmarks_of_another_scan(
+    head_like_surface, axis_normalized_landmarks
+):
+    """The landmarks of the same head in another scan's frame are rejected."""
+    other = axis_normalized_landmarks.points.apply_transform(next(_rigid_motions()))
+    with pytest.raises(ValueError, match="don't lie on this scan"):
+        anonymize_scan(head_like_surface, other)
 
 
 def test_delete_masked_vertices_keeps_uv_in_lockstep(textured_head_surface):

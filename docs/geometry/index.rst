@@ -52,8 +52,11 @@ Input and output stay in the scanner coordinate system that
 :func:`cedalion.io.read_einstar_obj` produces (``crs="digitized"``); the CTF
 frame is used only inside the pipeline. ``anonymize_scan`` checks that the
 surface and the landmarks share a CRS before it starts, so a frame mismatch
-fails loudly instead of corrupting the geometry. Pass ``return_frame="ctf"`` to
-get the aligned frame back instead of the scanner one.
+fails loudly instead of corrupting the geometry. It also raises a
+``ValueError`` when a landmark lies more than 10 mm from the nearest vertex of
+the scan, which happens with the landmarks of another scan or in the wrong
+units. Pass ``return_frame="ctf"`` to get the aligned frame back instead of the
+scanner one.
 
 A minimal run:
 

@@ -29,6 +29,9 @@ from .preprocessing import (
     revert_to_einstar_frame,
 )
 
+MAX_LANDMARK_DISTANCE_MM = 10.0
+"""Largest allowed distance in mm of a landmark from the nearest scan vertex."""
+
 
 @cdc.validate_schemas
 def anonymize_scan(
@@ -43,6 +46,9 @@ def anonymize_scan(
     return_frame: Literal["digitized", "ctf"] = "digitized",
 ) -> tuple[cdc.TrimeshSurface, cdt.LabeledPoints]:
     """Run the full face-anonymization pipeline on a raw Einstar scan.
+
+    The landmarks must lie on the scan: each of them must be within
+    ``MAX_LANDMARK_DISTANCE_MM`` of a vertex of the surface.
 
     Steps (each is also exposed as a standalone function for inspection):
 
@@ -87,7 +93,8 @@ def anonymize_scan(
         ``save_anonymized_scan`` when ``return_frame="digitized"``.
 
     Raises:
-        ValueError: If a required landmark is missing.
+        ValueError: If a required landmark is missing or lies more than
+            ``MAX_LANDMARK_DISTANCE_MM`` from the nearest vertex of the surface.
         CRSMismatchError: If surface and landmarks are in different CRSs.
         NotImplementedError: If the surface is not in mm, because the radii and
             the cap-detection parameters are mm values.
@@ -109,6 +116,22 @@ def anonymize_scan(
             "`surface.mesh.apply_scale(factor); surface.units = cedalion.units.mm`)."
         )
     landmarks = landmarks.pint.to(surface.units)
+
+    required = landmarks.sel(label=list(_REQUIRED_LABELS))
+    distances, _ = surface.kdtree.query(required.pint.dequantify().values)
+    off_surface = distances > MAX_LANDMARK_DISTANCE_MM
+    if off_surface.any():
+        details = ", ".join(
+            f"{label} {distance:.1f} mm"
+            for label, distance in zip(
+                np.array(_REQUIRED_LABELS)[off_surface], distances[off_surface]
+            )
+        )
+        raise ValueError(
+            f"Landmarks farther than {MAX_LANDMARK_DISTANCE_MM:.0f} mm from the "
+            f"nearest scan vertex: {details}. The landmarks don't lie on this scan "
+            "(wrong scan or wrong units)."
+        )
 
     surface_iso, _ = isolate_head(surface, landmarks, radius=head_isolation_radius_mm)
 
