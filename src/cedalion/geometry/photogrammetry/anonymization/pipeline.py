@@ -12,6 +12,7 @@ import numpy as np
 
 import cedalion.dataclasses as cdc
 import cedalion.typing as cdt
+from cedalion import units
 from cedalion.errors import CRSMismatchError
 from cedalion.geometry.landmarks import normalize_landmarks_labels
 
@@ -65,7 +66,8 @@ def anonymize_scan(
         landmarks: LabeledPoints with Nz, Iz, Cz, LPA, RPA (mixed-case
             aliases like Lpa/Rpa accepted; normalized via
             ``normalize_landmarks_labels``). Must share ``surface.crs``;
-            the CRS string itself is arbitrary as long as both agree.
+            the CRS string itself is arbitrary as long as both agree. Any
+            length units; they are converted to ``surface.units``.
         head_isolation_radius_mm: Sphere radius around the upper-head
             centroid for ``isolate_head``.
         ear_delete_radius_mm: sphere radius around LPA/RPA for the ear
@@ -84,6 +86,14 @@ def anonymize_scan(
         Tuple of (anonymized_surface, anonymized_landmarks). CRS is
         controlled by ``return_frame``. The surface can be written with
         ``save_anonymized_scan`` when ``return_frame="digitized"``.
+
+    Raises:
+        ValueError: If a required landmark is missing.
+        CRSMismatchError: If surface and landmarks are in different CRSs.
+        NotImplementedError: If the surface is not in mm, because the radii and
+            the cap-detection parameters are mm values.
+        RuntimeError: If fewer than ``min_remaining_frac`` of the vertices
+            survive the masking.
     """
     landmarks = normalize_landmarks_labels(landmarks)
     labels = list(landmarks["label"].values)
@@ -97,6 +107,13 @@ def anonymize_scan(
     landmarks_crs = next(d for d in landmarks.dims if d != "label")
     if surface.crs != landmarks_crs:
         raise CRSMismatchError.unexpected_crs(surface.crs, landmarks_crs)
+    if surface.units != units.mm:
+        raise NotImplementedError(
+            "anonymize_scan currently supports mm-scale surfaces only; got "
+            f"units={surface.units}. Convert the surface to mm first (e.g. "
+            "`surface.mesh.apply_scale(factor); surface.units = cedalion.units.mm`)."
+        )
+    landmarks = landmarks.pint.to(surface.units)
     Nz_raw = landmarks.sel(label="Nz").pint.dequantify().values
 
     surface_n, _, R_norm = orient_y_anterior(surface, Nz_raw)

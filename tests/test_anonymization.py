@@ -382,6 +382,27 @@ def test_anonymize_scan_reduces_vertices(head_like_surface, axis_normalized_land
     assert surface_anon.nvertices < head_like_surface.nvertices
 
 
+def test_anonymize_scan_converts_landmark_units(
+    head_like_surface, axis_normalized_landmarks
+):
+    """Landmarks in cm give the same anonymized surface as landmarks in mm."""
+    surface_mm, _ = anonymize_scan(head_like_surface, axis_normalized_landmarks)
+    surface_cm, _ = anonymize_scan(
+        head_like_surface, axis_normalized_landmarks.pint.to("cm")
+    )
+    assert_allclose(
+        np.asarray(surface_cm.mesh.vertices), np.asarray(surface_mm.mesh.vertices)
+    )
+
+
+def test_anonymize_scan_raises_on_surface_in_m(axis_normalized_landmarks):
+    """A surface in m is rejected because radii and cap parameters are in mm."""
+    sphere = trimesh.creation.icosphere(subdivisions=3, radius=0.1)
+    surface_m = cdc.TrimeshSurface(sphere, crs="digitized", units=cedalion.units.m)
+    with pytest.raises(NotImplementedError, match="mm-scale"):
+        anonymize_scan(surface_m, axis_normalized_landmarks.pint.to("m"))
+
+
 def test_anonymize_scan_returns_digitized_frame(
     head_like_surface, axis_normalized_landmarks
 ):
