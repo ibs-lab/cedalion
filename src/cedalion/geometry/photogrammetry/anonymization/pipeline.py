@@ -104,9 +104,8 @@ def anonymize_scan(
     # The pipeline math is intrinsic to the point positions; the CRS string
     # itself doesn't matter, but surface and landmarks must agree on it so we
     # don't silently mix coordinate systems.
-    landmarks_crs = next(d for d in landmarks.dims if d != "label")
-    if surface.crs != landmarks_crs:
-        raise CRSMismatchError.unexpected_crs(surface.crs, landmarks_crs)
+    if surface.crs != landmarks.points.crs:
+        raise CRSMismatchError.unexpected_crs(surface.crs, landmarks.points.crs)
     if surface.units != units.mm:
         raise NotImplementedError(
             "anonymize_scan currently supports mm-scale surfaces only; got "
