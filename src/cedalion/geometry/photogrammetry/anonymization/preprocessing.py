@@ -17,6 +17,7 @@ import numpy as np
 
 import cedalion.dataclasses as cdc
 import cedalion.typing as cdt
+from cedalion.errors import CRSMismatchError
 
 from ._utils import (
     _REQUIRED_LABELS,
@@ -294,7 +295,13 @@ def revert_to_einstar_frame(
         Tuple of (surface_revert, landmarks_revert). The output CRS is taken
         from ``T_align.dims[1]`` (the original source CRS, typically
         ``"digitized"``); the mesh preserves UVs / vertex colors.
+
+    Raises:
+        CRSMismatchError: If ``T_align`` doesn't map into ``surface.crs``, e.g.
+            because it is transposed.
     """
+    if T_align.dims[0] != surface.crs:
+        raise CRSMismatchError.unexpected_crs(surface.crs, T_align.dims[0])
     target_crs = T_align.dims[1]
     units_str = str(surface.units)
     M_align = T_align.pint.dequantify().values

@@ -323,6 +323,17 @@ def test_revert_round_trip_with_align(simple_sphere_surface, axis_normalized_lan
     )
 
 
+def test_revert_raises_on_transposed_transform(
+    simple_sphere_surface, axis_normalized_landmarks
+):
+    """A transposed T_align does not map into the surface CRS and is rejected."""
+    aligned_surface, aligned_lm, T = align_to_ctf(
+        simple_sphere_surface, axis_normalized_landmarks
+    )
+    with pytest.raises(CRSMismatchError, match="digitized"):
+        revert_to_einstar_frame(aligned_surface, aligned_lm, np.eye(4), T.transpose())
+
+
 def test_revert_returns_digitized_crs(
     simple_sphere_surface, axis_normalized_landmarks
 ):
