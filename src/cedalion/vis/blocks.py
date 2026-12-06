@@ -157,10 +157,10 @@ def plot_surface(
         function: If `pick_landmarks` is True, returns a function that when called,
         returns the currently picked landmarks as a
         :class:`~cedalion.typing.LabeledPoints` array in the CRS and units of
-        `surface`. It is built with
-        :func:`~cedalion.dataclasses.build_labeled_points`, i.e. it has the same
-        structure as the output of :func:`cedalion.io.load_tsv`. This function
-        prints warnings if some labels are missing or are repeated.
+        `surface`, with the coordinate ``group="L"`` that
+        :func:`~cedalion.geometry.photogrammetry.processors.geo3d_from_scan`
+        needs to merge them with sticker centers. This function prints warnings
+        if some labels are missing or are repeated.
 
     Initial Contributors:
         - Eike Middell | middell@tu-berlin.de | 2024
@@ -328,13 +328,14 @@ def plot_surface(
             # picked and loaded landmarks are interchangeable. The picked
             # coordinates are raw mesh coordinates, hence they carry the CRS
             # and the units of the plotted surface.
-            return cdc.build_labeled_points(
+            landmarks = cdc.build_labeled_points(
                 np.vstack(picked_points) if picked_points else None,
                 crs=surface.crs,
                 units=surface.units,
                 labels=list(labels),
                 types=[PointType.LANDMARK] * len(labels),
             )
+            return landmarks.assign_coords(group=("label", ["L"] * len(labels)))
 
         plotter.enable_surface_point_picking(
             callback=place_landmark,
