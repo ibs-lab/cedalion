@@ -126,7 +126,8 @@ def surface_from_segmentation(
     )
 
     vertices, faces, normals, values = marching_cubes(combined_mask.values, isovalue)
-    mesh = trimesh.Trimesh(vertices, faces, vertex_normals=normals)
+    # marching_cubes winds the faces inward; fix_normals inverts only closed meshes
+    mesh = trimesh.Trimesh(vertices, faces[:, ::-1], vertex_normals=normals)
     mesh.fill_holes()
     mesh.fix_normals()
 
