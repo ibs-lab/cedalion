@@ -15,6 +15,7 @@
 - `read_snirf` handles files in which not all channels share all wavelengths by splitting such data blocks into separate time series (e.g. `rec["amp_735_850"]`, `rec["amp_760_850"]`), by [Eike Middell](https://github.com/emiddell).
 - Improved Dockerfile, by [Nils Harmening](https://github.com/harmening). ([#181](https://github.com/ibs-lab/cedalion/pull/181))
 - Modernized documentation landing page and added a tutorial video page, by [Alexander von Lühmann](https://github.com/avolu).
+- Added `cedalion.geometry.photogrammetry.anonymization` to remove the face from textured and untextured photogrammetry head scans (`anonymize_scan`), by [Mahmoud Abdeen](https://github.com/Mah-diaa) and [Nils Harmening](https://github.com/harmening). ([#166](https://github.com/ibs-lab/cedalion/pull/166), [#170](https://github.com/ibs-lab/cedalion/pull/170))
 
 ### Bug Fixes
 
@@ -26,6 +27,7 @@
 - Surfaces of non-watertight segmentations (e.g. heads with a cut-off neck) had inward normals, which made the forward model launch photons out of the head, by [Alexander von Lühmann](https://github.com/avolu) and [Nils Harmening](https://github.com/harmening). ([#212](https://github.com/ibs-lab/cedalion/pull/212))
 - `read_segmentation_masks` now raises an error for masks with differing affines, and `apply_transform` no longer corrupts the `units` attribute of dequantified points, by [Alexander von Lühmann](https://github.com/avolu) and [Nils Harmening](https://github.com/harmening). ([#215](https://github.com/ibs-lab/cedalion/pull/215))
 - `TwoSurfaceHeadModel` landmarks no longer lose their units on a save/load round-trip, by [Nils Harmening](https://github.com/harmening). ([#229](https://github.com/ibs-lab/cedalion/pull/229))
+
 
 ## Version 26.8.0-rc1 
 
