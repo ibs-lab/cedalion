@@ -87,7 +87,7 @@ DATASETS = pooch.create(
 
         # photogrammetry scans:
         "photogrammetry_example_scan.zip": "sha256:f4e4beb32a8217ba9f821edd8b5917a79ee88805a75a84a2aea9fac7b38ccbab",  # noqa: E501
-        "photogrammetry_scaniverse_example_scan.zip": "sha256:5e675c3dcc1b88f7ae56d4652c51ced34eb00476c7bbeb177c46d6fe68a438a7",  # noqa: E501
+        "photogrammetry_scaniverse_example_scan.zip": "sha256:5f58090c00679af8d8e68fb9c352faff263d74623efe69924c290b9c1fe136a0",  # noqa: E501
         "fingertappingDOT_photogrammetry.zip" : "sha256:2d0372902f49500dda8e8d3ef037e613286eda403cf4e8afd53820916353052f", # noqa: E501
 
         # fmt: on
