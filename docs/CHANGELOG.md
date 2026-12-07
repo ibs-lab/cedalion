@@ -1,8 +1,31 @@
 # Changelog
 
-<!--
 ## Unreleased changes (available on the `dev` branch)
---> 
+
+### Additions and Changes
+
+- Added `VoxelHeadModel` for voxel-based DOT image reconstruction, by [Nils Harmening](https://github.com/harmening). ([#155](https://github.com/ibs-lab/cedalion/pull/155))
+- Added pipeline step functions in `cedalion.dot.steps` and `cedalion.sigproc.steps`, GLM-based HRF estimation with uncertainty propagation (`cedalion.sigproc.hrf_estimation`), and global component regressors including spatially smoothed PCA, by [Reihaneh Taghizadegan](https://github.com/ReiGaan) and [Eike Middell](https://github.com/emiddell). ([#225](https://github.com/ibs-lab/cedalion/pull/225))
+- Added the parameter `spatial_normalization` to `ImageRecon` to normalize the spatial prior separately for brain and scalp (`'per_compartment'`), by [Nils Harmening](https://github.com/harmening). ([#182](https://github.com/ibs-lab/cedalion/pull/182))
+- `ForwardModel.compute_fluence_mcx` accepts an `optodes` argument to compute partial fluence files, which can be merged with `cedalion.io.forward_model.FluenceFile.combine_fluence_files`. This allows splitting large probes across several jobs. By [Eike Middell](https://github.com/emiddell).
+- `ForwardModel` now moves optodes onto the scalp surface. Voxel coordinates (ijk) consistently refer to voxel centers. By [Eike Middell](https://github.com/emiddell).
+- Head model files are now described by a `headmodel_manifest.json`. Head model files and precomputed sensitivities were updated. By [Eike Middell](https://github.com/emiddell).
+- Added `cedalion.data.get_example_probe`, by [Eike Middell](https://github.com/emiddell).
+- Added functions to export and load optodes, landmarks and channels in BIDS datasets (`export_to_bids_probe`, `load_from_bids_probe`, ...), by [Eike Middell](https://github.com/emiddell).
+- `read_snirf` handles files in which not all channels share all wavelengths by splitting such data blocks into separate time series (e.g. `rec["amp_735_850"]`, `rec["amp_760_850"]`), by [Eike Middell](https://github.com/emiddell).
+- Improved Dockerfile, by [Nils Harmening](https://github.com/harmening). ([#181](https://github.com/ibs-lab/cedalion/pull/181))
+- Modernized documentation landing page and added a tutorial video page, by [Alexander von Lühmann](https://github.com/avolu).
+
+### Bug Fixes
+
+- `ImageRecon` matches channels and wavelengths by label instead of position, and computes the pseudo-inverse from the available channels only, which removes a bias when channels were pruned, by [Alexander von Lühmann](https://github.com/avolu) and [Nils Harmening](https://github.com/harmening). ([#192](https://github.com/ibs-lab/cedalion/pull/192))
+- Fixed image noise and posterior variance propagation through spatial basis functions in `ImageRecon`, by [Alexander von Lühmann](https://github.com/avolu) and [Nils Harmening](https://github.com/harmening). ([#211](https://github.com/ibs-lab/cedalion/pull/211))
+- Fixed wrong axis contraction in `ImageRecon.compute_lambda_R_indirect`, which affected the posterior variance in `mua`/`mua2conc` mode, by [Alexander von Lühmann](https://github.com/avolu) and [Nils Harmening](https://github.com/harmening). ([#193](https://github.com/ibs-lab/cedalion/pull/193))
+- Fixed channel-axis permutation in `image_to_channel_space`, by [Nils Harmening](https://github.com/harmening). ([#183](https://github.com/ibs-lab/cedalion/pull/183))
+- `register_trans_rot` and `register_trans_rot_isoscale` now use the closed-form Umeyama solution and no longer converge to wrong minima for large rotations, by [Alexander von Lühmann](https://github.com/avolu) and [Nils Harmening](https://github.com/harmening). ([#213](https://github.com/ibs-lab/cedalion/pull/213))
+- Surfaces of non-watertight segmentations (e.g. heads with a cut-off neck) had inward normals, which made the forward model launch photons out of the head, by [Alexander von Lühmann](https://github.com/avolu) and [Nils Harmening](https://github.com/harmening). ([#212](https://github.com/ibs-lab/cedalion/pull/212))
+- `read_segmentation_masks` now raises an error for masks with differing affines, and `apply_transform` no longer corrupts the `units` attribute of dequantified points, by [Alexander von Lühmann](https://github.com/avolu) and [Nils Harmening](https://github.com/harmening). ([#215](https://github.com/ibs-lab/cedalion/pull/215))
+- `TwoSurfaceHeadModel` landmarks no longer lose their units on a save/load round-trip, by [Nils Harmening](https://github.com/harmening). ([#229](https://github.com/ibs-lab/cedalion/pull/229))
 
 ## Version 26.8.0-rc1 
 
