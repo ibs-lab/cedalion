@@ -217,6 +217,24 @@ class SpatialBasisFunctions(ABC):
     def kernel_to_image_space_mua(self, mua_img: xr.DataArray) -> xr.DataArray:
         """Transform an image from kernel to image space in recon. mode 'mua'."""
 
+    def kernel_covariance_to_image_variance(
+        self, cov: np.ndarray, brain_only: bool = False
+    ) -> np.ndarray:
+        """Transform a covariance matrix of kernel weights into per-vertex variances.
+
+        For an image x = G.T @ w with kernel weights w of covariance ``cov``, the
+        variance of each vertex is diag(G.T @ cov @ G).
+
+        Args:
+            cov: covariance matrix of the kernel weights, shape (kernel, kernel).
+            brain_only: if True, cov refers to the brain kernels only and variances
+                are returned for the brain vertices only.
+
+        Returns:
+            Variances per vertex, shape (vertex,).
+        """
+        raise NotImplementedError()
+
     @abstractmethod
     def to_file(self, fname : Path | str):
         """Serialize prepared spatial basis functions into a file.
@@ -1075,6 +1093,49 @@ class GaussianSpatialBasisFunctions(SpatialBasisFunctions):
         return img
 
 
+    def kernel_covariance_to_image_variance(
+        self, cov: np.ndarray, brain_only: bool = False
+    ) -> np.ndarray:
+        """Transform a covariance matrix of kernel weights into per-vertex variances.
+
+        Computes diag(G.T @ cov @ G) in chunks of vertices.
+
+        Args:
+            cov: covariance matrix of the kernel weights, shape (kernel, kernel).
+            brain_only: if True, cov refers to the brain kernels only and variances
+                are returned for the brain vertices only.
+
+        Returns:
+            Variances per vertex, shape (vertex,).
+        """
+        cov = np.asarray(cov)
+
+        if brain_only:
+            G = self._G[: self.nkernel_brain, :]
+        else:
+            G = self._G
+
+        if cov.shape != (G.shape[0], G.shape[0]):
+            raise ValueError(
+                f"cov must have shape {(G.shape[0], G.shape[0])}, got {cov.shape}."
+            )
+
+        n_vertex = G.shape[1]
+        variance = np.empty(n_vertex)
+
+        chunk_size = 4096
+        for v0 in range(0, n_vertex, chunk_size):
+            v1 = min(v0 + chunk_size, n_vertex)
+            G_chunk = G[:, v0:v1]  # sparse (kernel, chunk)
+            cov_G = (G_chunk.T @ cov.T).T  # dense (kernel, chunk)
+            variance[v0:v1] = np.asarray(G_chunk.multiply(cov_G).sum(axis=0)).ravel()
+
+        if brain_only:
+            variance = variance[self._G_vertex_is_brain]
+
+        return variance
+
+
     def to_file(self, fname : Path | str):
         """Serialize prepared Gaussian spatial basis functions to HDF5 file.
 
@@ -1316,13 +1377,17 @@ class ImageRecon:
 
         self._update_W(c_meas_stacked.indexes["flat_channel"], c_meas)
 
-        # Compute noise variance: diag(W @ C_meas @ W.T)
-        noise_var = []  # each with dims: (unknowns, ...)
+        # Compute noise variance: diag(W @ C_meas @ W.T). With spatial basis
+        # functions, the pseudo-inverse in vertex space is G.T @ W. (Mapping the
+        # variances of the kernel weights with G would ignore the covariance of
+        # overlapping kernels.)
+        noise_var = []  # each with dims: (..., chromo, vertex) or (vertex, ...)
         for problem, W in zip(self._W_problems, self._W):
             c = _select_rows(c_meas_stacked, problem.rows, "c_meas")
-            noise_var.append(xrutils.contract(W**2, c, "flat_channel"))
+            W_vertex = self._to_vertices(W)  # dims: (unknowns -> vertex, flat_channel)
+            noise_var.append(xrutils.contract(W_vertex**2, c, "flat_channel"))
 
-        return self._variance_to_conc(self._to_image(noise_var))
+        return self._variance_to_conc(self._combine_problems(noise_var))
 
 
     # --- PREPARATION METHODS ---
@@ -1593,22 +1658,95 @@ class ImageRecon:
             and (wavelength, vertex, ...) otherwise.
         """
 
+        return self._combine_problems([self._to_vertices(u) for u in unknowns])
+
+
+    def _to_vertices(self, unknowns: xr.DataArray) -> xr.DataArray:
+        """Map values of a problem's unknowns linearly to vertices.
+
+        Args:
+            unknowns: dims: (unknowns, ...)
+
+        Returns:
+            dims: (..., chromo, vertex) in recon mode 'conc' and (vertex, ...)
+            otherwise.
+        """
+
         if self.recon_mode == "conc":
-            (img,) = unknowns  # dims: (flat_kernel, ...) or (flat_vertex, ...)
-
             if self.sbf is not None:
-                return self.sbf.kernel_to_image_space_conc(img)
+                return self.sbf.kernel_to_image_space_conc(unknowns)
 
-            return fwm.unstack_flat_vertex(img)
-
-        # dims: (wavelength, kernel, ...) or (wavelength, vertex, ...)
-        img = xr.concat(unknowns, dim="wavelength", coords="minimal", compat="override")
-        img = img.assign_coords(wavelength=[p.wavelength for p in self._problems])
+            return fwm.unstack_flat_vertex(unknowns)
 
         if self.sbf is not None:
-            img = self.sbf.kernel_to_image_space_mua(img)
+            return self.sbf.kernel_to_image_space_mua(unknowns)
 
-        return img
+        return unknowns
+
+
+    def _combine_problems(self, images: list[xr.DataArray]) -> xr.DataArray:
+        """Combine the vertex space images of all problems into one image.
+
+        Args:
+            images: One image per problem as returned by _to_vertices.
+
+        Returns:
+            dims: (..., chromo, vertex) in recon mode 'conc' and
+            (wavelength, vertex, ...) otherwise.
+        """
+
+        if self.recon_mode == "conc":
+            (img,) = images
+            return img
+
+        img = xr.concat(images, dim="wavelength", coords="minimal", compat="override")
+        return img.assign_coords(wavelength=[p.wavelength for p in self._problems])
+
+
+    def _covariance_to_vertices(
+        self, cov: np.ndarray, W: xr.DataArray
+    ) -> xr.DataArray:
+        """Map the covariance matrix of a problem's unknowns to vertex variances.
+
+        With spatial basis functions the variance of the image x = G.T @ u is
+        diag(G.T @ cov @ G). It depends on the covariances of overlapping kernels,
+        so it can't be calculated from the variances of the unknowns alone.
+
+        Args:
+            cov: The covariance of the unknowns. shape: (unknowns, unknowns)
+            W: The pseudo-inverse of the problem, which provides the coords of the
+                unknowns. dims: (unknowns, flat_channel)
+
+        Returns:
+            The variances. dims: (chromo, vertex) in recon mode 'conc' and (vertex,)
+            otherwise.
+        """
+
+        dim = W.dims[0]
+        # dims: (unknowns,)
+        variance = xr.DataArray(
+            np.diag(cov), dims=dim, coords=xrutils.coords_from_other(W, dims=[dim])
+        )
+        variance = self._to_vertices(variance)
+
+        if self.sbf is None:
+            return variance
+
+        if self.recon_mode == "conc":
+            # transform the covariance of each chromophore's kernel weights separately
+            values = []
+            for chromo in variance.chromo.values:
+                mask = W.chromo.values == chromo
+                values.append(
+                    self.sbf.kernel_covariance_to_image_variance(
+                        cov[np.ix_(mask, mask)], self.brain_only
+                    )
+                )
+            return variance.transpose("chromo", "vertex").copy(data=np.stack(values))
+
+        return variance.copy(
+            data=self.sbf.kernel_covariance_to_image_variance(cov, self.brain_only)
+        )
 
 
     def _variance_to_conc(self, img: xr.DataArray) -> xr.DataArray:
@@ -1628,7 +1766,8 @@ class ImageRecon:
         Calculates the diagonal of the posterior covariance matrix:
         Cov(X|y) = R - R * A^T @ (F + λ*C)^(-1) @ A * R
         where R is the spatial prior. Returns only the diagonal (variance at each
-        vertex).
+        vertex). With spatial basis functions the posterior covariance of the
+        kernel weights is transformed to image space: diag(G^T Cov(X|y) G).
 
         Parameters:
             c_meas : Measurement covariance matrix. A list of these if Adot is a list.
@@ -1653,24 +1792,25 @@ class ImageRecon:
                 for p in self._W_problems
             ]
 
-        mse_lst = []
+        mse_lst = []  # each with dims: (chromo, vertex) or (vertex,)
         for problem, W, lambda_R_problem in zip(self._W_problems, self._W, lambda_R):
-            # R, s and the posterior variance have dims (unknowns)
-            R = lambda_R_problem * self._calculate_prior_R(problem.A)
+            # the prior that W was calculated with. shape: (unknowns,)
+            R = lambda_R_problem * problem.R
 
-            # ---------------------------------------------------------
-            # Posterior variance (diagonal only)
-            # mse_post(j) = R_j * (1 - (W A^T)_{jj})
-            # ---------------------------------------------------------
-            s = (W * problem.A.T).sum("flat_channel")  # multiply row i with col. i
-            mse_lst.append(R * (1.0 - s))
+            if self.sbf is None:
+                # Posterior variance (diagonal only)
+                # mse_post(j) = R_j * (1 - (W A)_{jj})
+                s = (W * problem.A.T).sum("flat_channel")  # multiply row i with col. i
+                mse_lst.append(self._to_vertices(R * (1.0 - s)))
+            else:
+                # the full posterior covariance of the kernel weights
+                # shape: (unknowns, unknowns)
+                cov = np.diag(R) - (W.values @ problem.A.values) * R[np.newaxis, :]
+                mse_lst.append(self._covariance_to_vertices(cov, W))
 
-        mse_post = self._to_image(mse_lst)
+        mse_post = self._combine_problems(mse_lst)
 
         if self.recon_mode == "conc":
-            if self.sbf is not None:
-                mse_post = mse_post.T
-
             # FIXME should probably not assume units here
             return mse_post.pint.quantify("molar**2")
 

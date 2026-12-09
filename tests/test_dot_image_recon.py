@@ -161,6 +161,8 @@ def make_sbf(Adot, G):
     sbf._G_kernel_is_brain = np.arange(n_kernel) < N_KERNEL_BRAIN
     sbf._G_vertex_is_brain = np.arange(n_vertex) < N_BRAIN
     sbf._G_vertex_parcel = None
+    sbf.nkernel_brain = N_KERNEL_BRAIN
+    sbf.nvertices_brain = N_BRAIN
     sbf._compute_H(Adot)
     return sbf
 
@@ -328,13 +330,6 @@ def variance_values(image, recon_mode):
     return image.transpose(first_dim, "vertex").values
 
 
-def xfail(request, reason):
-    request.applymarker(pytest.mark.xfail(strict=True, reason=reason))
-
-
-REASON_LINEAR_G = "SBF variances are mapped with G instead of diag(G cov G^T)"
-REASON_PRIOR = "posterior uses R=1/(B+1) but the reconstruction R=1"
-REASON_POST_DIMS = "posterior has dims (vertex, chromo) with SBFs in conc mode"
 
 
 @pytest.mark.parametrize("apply_c_meas", [False, True])
@@ -378,7 +373,6 @@ def test_reconstruct_matches_dense_reference(
 @pytest.mark.parametrize("use_sbf", [False, True])
 @pytest.mark.parametrize("recon_mode", MODES)
 def test_image_noise_matches_dense_reference(
-    request,
     dense_case: DenseCase,
     recon_mode,
     use_sbf,
@@ -386,9 +380,6 @@ def test_image_noise_matches_dense_reference(
     alpha_spatial,
     apply_c_meas,
 ):
-    if use_sbf:
-        xfail(request, REASON_LINEAR_G)
-
     case = dense_case
 
     recon = dot.ImageRecon(
@@ -472,7 +463,6 @@ def test_image_noise_of_pruned_channels(dense_case: DenseCase):
 @pytest.mark.parametrize("use_sbf", [False, True])
 @pytest.mark.parametrize("recon_mode", MODES)
 def test_posterior_matches_dense_reference(
-    request,
     dense_case: DenseCase,
     recon_mode,
     use_sbf,
@@ -480,11 +470,6 @@ def test_posterior_matches_dense_reference(
     alpha_spatial,
     lambda_R_conc,
 ):
-    if alpha_spatial is None:
-        xfail(request, REASON_PRIOR)
-    elif use_sbf:
-        xfail(request, REASON_LINEAR_G)
-
     case = dense_case
 
     recon = dot.ImageRecon(
@@ -647,9 +632,7 @@ def test_pseudoinverse_follows_c_meas(dense_case: DenseCase, recon_mode):
 
 @pytest.mark.parametrize("use_sbf", [False, True])
 @pytest.mark.parametrize("recon_mode", MODES)
-def test_image_dims_do_not_depend_on_sbf(
-    request, dense_case: DenseCase, recon_mode, use_sbf
-):
+def test_image_dims_do_not_depend_on_sbf(dense_case: DenseCase, recon_mode, use_sbf):
     case = dense_case
     first_dim = "wavelength" if recon_mode == "mua" else "chromo"
 
@@ -666,9 +649,6 @@ def test_image_dims_do_not_depend_on_sbf(
     image = recon.reconstruct(case.y, case.c_meas)
     assert set(image.dims) == {first_dim, "vertex", "time"}
     assert recon.get_image_noise(case.c_meas).dims == (first_dim, "vertex")
-
-    if recon_mode == "conc" and use_sbf:
-        xfail(request, REASON_POST_DIMS)
     assert recon.get_image_noise_posterior(case.c_meas).dims == (first_dim, "vertex")
 
 
