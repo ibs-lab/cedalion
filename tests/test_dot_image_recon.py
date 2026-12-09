@@ -1,5 +1,6 @@
 import cedalion.data
 import cedalion.dot as dot
+import cedalion.dot.forward_model as fwm
 import cedalion.nirs as nirs
 import cedalion.typing as cdt
 import numpy as np
@@ -111,6 +112,74 @@ def test_image_recon(
 
 
     assert not np.iscomplex(x_reco.data).any()
+
+
+@pytest.mark.parametrize("recon_mode", ["conc", "mua2conc"])
+def test_image_noise_posterior_requires_lambda_R_conc(recon_data, recon_mode):
+    def posterior(lambda_R_conc):
+        recon = dot.ImageRecon(
+            recon_data.Adot,
+            recon_mode=recon_mode,
+            alpha_meas=1e-6,
+            alpha_spatial=1.0,
+            apply_c_meas=True,
+            lambda_R_conc=lambda_R_conc,
+        )
+        recon.reconstruct(recon_data.y, recon_data.c_meas)
+        return recon.get_image_noise_posterior(recon_data.c_meas)
+
+    with pytest.raises(ValueError, match="lambda_R_conc"):
+        posterior(None)
+
+    # the posterior variance is non-negative and scales with the prior variance
+    noise1 = posterior(1.0).pint.to("molar**2").pint.dequantify()
+    noise2 = posterior(2.0).pint.to("molar**2").pint.dequantify()
+    assert (noise1 >= 0).all()
+    np.testing.assert_allclose(noise2.values, 2 * noise1.values, rtol=1e-6)
+
+
+def test_compute_lambda_R_indirect(recon_data: ReconData):
+    """lambda_R_indirect scales the absorption prior to the concentration prior.
+
+    Absorption at one wavelength is the sum over chromophores of extinction coefficient
+    times concentration. For independent chromophores its variance is the sum of the
+    squared extinction coefficients times the concentration variances.
+    """
+    lambda_R_conc = 1e-6
+    recon = dot.ImageRecon(
+        recon_data.Adot,
+        recon_mode="mua",
+        alpha_meas=1e-3,
+        alpha_spatial=1e-2,
+        lambda_R_conc=lambda_R_conc,
+    )
+    result = recon.compute_lambda_R_indirect()
+
+    # independent reference implementation
+    Adot = recon_data.Adot
+    E = nirs.get_extinction_coefficients("prahl", Adot.wavelength.values)
+    E = E.pint.dequantify().transpose("chromo", "wavelength").values
+
+    def prior_R(A):  # A: (channel, vertex)
+        B = (A**2).sum(axis=0)
+        return 1.0 / (B + recon.alpha_spatial * B.max())
+
+    A_stacked = fwm.ForwardModel.compute_stacked_sensitivity(Adot)
+    R_direct = lambda_R_conc * prior_R(A_stacked.values)
+    nv = Adot.sizes["vertex"]
+    is_brain = Adot.is_brain.values
+    R_max = np.array([R_direct[:nv][is_brain].max(), R_direct[nv:][is_brain].max()])
+
+    expected = []
+    for wl, E_wl in zip(Adot.wavelength.values, E.T):
+        R_wl = prior_R(Adot.sel(wavelength=wl).transpose("channel", "vertex").values)
+        expected.append((E_wl**2 @ R_max) / R_wl[is_brain].max())
+
+    np.testing.assert_allclose(result.values, expected, rtol=1e-10)
+
+    # without lambda_R_conc the scaling is 1 for every wavelength
+    recon = dot.ImageRecon(recon_data.Adot, recon_mode="mua", alpha_meas=1e-3)
+    np.testing.assert_array_equal(recon.compute_lambda_R_indirect().values, [1.0, 1.0])
 
 
 # The tests below compare ImageRecon against an independent dense numpy reference.
@@ -457,7 +526,7 @@ def test_image_noise_of_pruned_channels(dense_case: DenseCase):
     assert_matches(variance_values(actual, "conc"), expected)
 
 
-@pytest.mark.parametrize("lambda_R_conc", [None, 1.0])
+@pytest.mark.parametrize("lambda_R_conc", [1e-6, 1.0])
 @pytest.mark.parametrize("alpha_spatial", [None, 1e-2])
 @pytest.mark.parametrize("brain_only", [False, True])
 @pytest.mark.parametrize("use_sbf", [False, True])
@@ -487,7 +556,7 @@ def test_posterior_matches_dense_reference(
     matrices = reference_matrices(case, S, recon_mode)
 
     if recon_mode == "conc":
-        lambda_R = [1.0 if lambda_R_conc is None else lambda_R_conc]
+        lambda_R = [lambda_R_conc]
     else:
         lambda_R = recon.compute_lambda_R_indirect().values
 
@@ -861,6 +930,7 @@ def test_split_sensitivity_equals_whole(dense_case: DenseCase, recon_mode, use_s
         recon_mode=recon_mode,
         alpha_meas=ALPHA_MEAS,
         alpha_spatial=1e-2,
+        lambda_R_conc=1e-6,
         apply_c_meas=True,
     )
     whole = dot.ImageRecon(
@@ -969,12 +1039,59 @@ def test_y_with_different_time_axes_is_rejected(mixed_case: MixedCase):
         recon.reconstruct(ys)
 
 
-def test_mixed_probe_posterior_with_lambda_R_conc_is_not_implemented(
-    mixed_case: MixedCase,
-):
-    recon = dot.ImageRecon(
-        mixed_case.Adots, recon_mode="mua", alpha_meas=ALPHA_MEAS, lambda_R_conc=1.0
+def reference_mixed_lambda_R_indirect(case: MixedCase, lambda_R_conc, alpha_spatial):
+    """lambda_R_indirect for each wavelength of a mixed probe."""
+    is_brain = np.arange(N_BRAIN + N_SCALP) < N_BRAIN
+
+    # the maximum prior variance of the brain vertices for each chromophore
+    ((M_conc, _),), _ = reference_mixed_problems(case, "conc", False, False)
+    R_direct = lambda_R_conc * reference_prior(M_conc, alpha_spatial)
+    R_max = np.array(
+        [part[is_brain].max() for part in np.split(R_direct, case.E.shape[1])]
     )
 
-    with pytest.raises(NotImplementedError):
-        recon.get_image_noise_posterior()
+    # one problem per wavelength in case.wavelengths
+    problems, _ = reference_mixed_problems(case, "mua", False, False)
+    return np.array(
+        [
+            (E_wl**2 @ R_max) / reference_prior(M, alpha_spatial)[is_brain].max()
+            for E_wl, (M, _) in zip(case.E, problems)
+        ]
+    )
+
+
+@pytest.mark.parametrize("use_sbf", [False, True])
+@pytest.mark.parametrize("recon_mode", ["conc", "mua"])
+def test_mixed_probe_posterior_matches_dense_reference(
+    mixed_case: MixedCase, recon_mode, use_sbf
+):
+    case = mixed_case
+    alpha_spatial, lambda_R_conc = 1e-2, 1e-6
+
+    recon = dot.ImageRecon(
+        case.Adots,
+        recon_mode=recon_mode,
+        spatial_basis_functions=case.sbf if use_sbf else None,
+        alpha_meas=ALPHA_MEAS,
+        alpha_spatial=alpha_spatial,
+        lambda_R_conc=lambda_R_conc,
+    )
+    actual = recon.get_image_noise_posterior()
+
+    if recon_mode == "conc":
+        lambda_R = [lambda_R_conc]
+    else:
+        lambda_R = reference_mixed_lambda_R_indirect(case, lambda_R_conc, alpha_spatial)
+        np.testing.assert_allclose(
+            recon.compute_lambda_R_indirect().values, lambda_R, rtol=1e-10
+        )
+
+    problems, P = reference_mixed_problems(case, recon_mode, use_sbf, False)
+    cov = []
+    for (M, _), lam in zip(problems, lambda_R):
+        R = reference_prior(M, alpha_spatial)
+        W = reference_W(M, alpha_spatial)
+        cov.append(lam * (np.diag(R) - W @ (M * R)))
+    expected = reference_image_variance(cov, P, recon_mode, case.E)
+
+    assert_matches(variance_values(actual, recon_mode), expected)

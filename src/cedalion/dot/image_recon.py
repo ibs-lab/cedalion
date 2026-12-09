@@ -1769,12 +1769,26 @@ class ImageRecon:
         vertex). With spatial basis functions the posterior covariance of the
         kernel weights is transformed to image space: diag(G^T Cov(X|y) G).
 
+        The prior R is scaled by ``lambda_R_conc``, the expected magnitude of the image
+        variance. Other than the reconstructed images, the posterior variance is
+        proportional to it, so ``lambda_R_conc`` must be set.
+
         Parameters:
             c_meas : Measurement covariance matrix. A list of these if Adot is a list.
 
         Returns:
             xr.DataArray: Posterior variance of reconstructed images.
+
+        Raises:
+            ValueError: If ``lambda_R_conc`` is not set.
         """
+
+        if self.lambda_R_conc is None:
+            raise ValueError(
+                "The posterior image variance scales with the prior variance "
+                "lambda_R_conc, which is not set. Set lambda_R_conc or use "
+                "get_image_noise."
+            )
 
         if c_meas is None:
             rows = self._problems[0].rows.append([p.rows for p in self._problems[1:]])
@@ -1784,7 +1798,7 @@ class ImageRecon:
         self._update_W(rows, c_meas)
 
         if self.recon_mode == "conc":
-            lambda_R = [1.0 if self.lambda_R_conc is None else self.lambda_R_conc]
+            lambda_R = [self.lambda_R_conc]
         else:
             lambda_R_indirect = self.compute_lambda_R_indirect()
             lambda_R = [
@@ -1847,45 +1861,63 @@ class ImageRecon:
                 coords={"wavelength": self._wavelengths},
             )
 
-        Adots = _as_list(self.Adot)
-        if len(Adots) > 1:
-            raise NotImplementedError(
-                "lambda_R_conc is not yet supported for lists of sensitivities in "
-                "recon modes 'mua' and 'mua2conc'."
-            )
-        Adot = Adots[0]
-
-        # dims: (chromo, wavelength)
-        conc2mua = nirs.get_extinction_coefficients("prahl", Adot.wavelength)
-
-        # dims: (flat_channel, flat_vertex)
-        A_stacked = fwm.ForwardModel.compute_stacked_sensitivity(Adot)
-        nV_brain = Adot.is_brain.sum().values
-        nV_head = Adot.shape[1]
-
-        # dims: (flat_vertex). All HbO vertices first, then all HbR vertices.
-        R_direct = self._calculate_prior_R(A_stacked)
-        R_direct = self.lambda_R_conc * R_direct
-
-        R_direct_max = [  # one value per chromophore
-            R_direct[:nV_brain].max().values,
-            R_direct[nV_head : nV_head + nV_brain].max().values,
+        Adots = [
+            A.transpose("channel", "vertex", "wavelength") for A in _as_list(self.Adot)
         ]
 
-        # Convert direct prior to indirect (OD space). dims: (vertex)
-        R_indirect_wl1 = self._calculate_prior_R(Adot.isel(wavelength=0))
-        R_indirect_wl2 = self._calculate_prior_R(Adot.isel(wavelength=1))
-
+        # extinction coefficients. dims: (chromo, wavelength)
+        conc2mua = nirs.get_extinction_coefficients("prahl", self._wavelengths)
         conc2mua = conc2mua.pint.dequantify()  # FIXME: check units
-        R_indirect_converted = conc2mua.values**2 @ R_direct_max  # / units.mm**2
 
-        lambda_wl1 = R_indirect_converted[0] / R_indirect_wl1[:nV_brain].max()
-        lambda_wl2 = R_indirect_converted[1] / R_indirect_wl2[:nV_brain].max()
+        # dims: (flat_channel, flat_vertex)
+        A_stacked = _concat_flat_channels(
+            [fwm.ForwardModel.compute_stacked_sensitivity(A) for A in Adots]
+        )
+
+        # dims: (flat_vertex,)
+        R_direct = self.lambda_R_conc * self._calculate_prior_R(A_stacked)
+
+        # maximum prior variance of the brain vertices for each chromophore
+        is_brain = R_direct.is_brain.values
+        flat_chromo = R_direct.chromo.values
+        R_direct_max = xr.DataArray(
+            [
+                R_direct.values[is_brain & (flat_chromo == chromo)].max()
+                for chromo in conc2mua.chromo.values
+            ],
+            dims=["chromo"],
+            coords={"chromo": conc2mua.chromo.values},
+        )
+
+        # var(mua_wl) = sum_c eps[c, wl]^2 var(conc_c) for independent chromophores
+        # dims: (wavelength,)
+        R_indirect_converted = xr.dot(conc2mua**2, R_direct_max, dim="chromo")
+
+        # the sensitivities of all channels. dims: (flat_channel, vertex)
+        A_flat = _concat_flat_channels(
+            [
+                fwm.stack_flat_channel(A)
+                .reset_index("flat_channel")
+                .transpose("flat_channel", ...)
+                for A in Adots
+            ]
+        )
+
+        lambda_R_indirect = []
+        for wl in self._wavelengths:
+            # the prior of the channels at this wavelength. dims: (vertex,)
+            R_indirect_wl = self._calculate_prior_R(
+                A_flat.isel(flat_channel=A_flat.wavelength.values == wl)
+            )
+            R_indirect_wl_max = R_indirect_wl.values[A_flat.is_brain.values].max()
+            lambda_R_indirect.append(
+                float(R_indirect_converted.sel(wavelength=wl)) / R_indirect_wl_max
+            )
 
         lambda_R_indirect = xr.DataArray(
-            [lambda_wl1, lambda_wl2],
+            lambda_R_indirect,
             dims=["wavelength"],
-            coords={"wavelength": Adot.wavelength},
+            coords={"wavelength": self._wavelengths},
         )
 
         return lambda_R_indirect
