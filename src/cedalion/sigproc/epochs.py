@@ -42,6 +42,9 @@ def to_epochs(
     if not isinstance(after, Quantity):
         raise ValueError("please specify 'after' as a Quantity with time units.")
 
+    if "trial_type" in ts.dims:
+        raise ValueError("This NDTimeSeries already has a dimension trial_type.")
+
     # check if user-selected trial types are available
     available_trial_types = set(df_stim.trial_type)
     for trial_type in trial_types:

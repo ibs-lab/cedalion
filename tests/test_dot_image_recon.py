@@ -1,4 +1,3 @@
-import cedalion.data
 import cedalion.dot as dot
 import cedalion.dot.forward_model as fwm
 import cedalion.nirs as nirs
@@ -114,6 +113,348 @@ def test_image_recon(
     assert not np.iscomplex(x_reco.data).any()
 
 
+def _reconstruct_dequantified(recon: dot.ImageRecon, y, c_meas=None):
+    img = recon.reconstruct(y, c_meas).pint.dequantify()
+    return img.transpose("vertex", ...)
+
+
+def _problem_W(recon: dot.ImageRecon, wavelength=None) -> xr.DataArray:
+    """The pseudo-inverse of the problem of a wavelength or of recon mode 'conc'.
+
+    Returns:
+        W with dims (vertex|kernel, channel) for a wavelength and
+        (flat_vertex|flat_kernel, flat_channel) in recon mode 'conc'.
+    """
+    for problem, W in zip(recon._W_problems, recon._W):
+        if wavelength is None:
+            return W
+        if problem.wavelength == wavelength:
+            return W.swap_dims(flat_channel="channel")
+
+
+@pytest.mark.parametrize("alpha_spatial", [None, 1.0])
+@pytest.mark.parametrize("recon_mode", ["mua", "conc", "mua2conc"])
+def test_image_recon_channel_order_independence(
+    recon_data: ReconData, recon_mode, alpha_spatial
+):
+    """Reconstructions must not depend on the order of channels and wavelengths in y.
+
+    Regression test: in recon_mode 'conc' the stacked (wavelength, channel) axis of
+    y was matched to the pseudo-inverse by position instead of by label.
+    """
+    rng = np.random.default_rng(seed=1)
+
+    recon = dot.ImageRecon(
+        recon_data.Adot,
+        recon_mode=recon_mode,
+        alpha_meas=1e-6,
+        alpha_spatial=alpha_spatial,
+    )
+
+    y = recon_data.y
+    img_ref = _reconstruct_dequantified(recon, y)
+
+    y_shuffled = y.isel(channel=rng.permutation(y.sizes["channel"]))
+    img_shuffled = _reconstruct_dequantified(recon, y_shuffled)
+    xr.testing.assert_allclose(img_ref, img_shuffled)
+
+    y_wl_reversed = y.isel(wavelength=[1, 0])
+    img_wl_reversed = _reconstruct_dequantified(recon, y_wl_reversed)
+    xr.testing.assert_allclose(img_ref, img_wl_reversed)
+
+
+@pytest.mark.parametrize("apply_c_meas", [False, True])
+@pytest.mark.parametrize("alpha_spatial", [None, 1.0])
+@pytest.mark.parametrize("recon_mode", ["mua", "conc", "mua2conc"])
+def test_image_recon_pruned_channels(
+    recon_data: ReconData, recon_mode, alpha_spatial, apply_c_meas
+):
+    """Reconstructing from a channel subset must use a pseudo-inverse of that subset.
+
+    Regression test: previously the columns of the full pseudo-inverse were selected,
+    which is equivalent to treating pruned channels as zero-valued measurements.
+    """
+    rng = np.random.default_rng(seed=2)
+
+    keep = sorted(rng.choice(recon_data.Adot.channel.values, size=30, replace=False))
+    y_pruned = recon_data.y.sel(channel=keep)
+
+    c_meas = xr.DataArray(
+        rng.uniform(0.5, 2.0, size=recon_data.c_meas.shape),
+        dims=recon_data.c_meas.dims,
+        coords=recon_data.c_meas.coords,
+    )
+    c_meas_pruned = c_meas.sel(channel=keep) if apply_c_meas else None
+
+    kwargs = dict(
+        recon_mode=recon_mode,
+        alpha_meas=1e-6,
+        alpha_spatial=alpha_spatial,
+        apply_c_meas=apply_c_meas,
+    )
+
+    recon_full = dot.ImageRecon(recon_data.Adot, **kwargs)
+    recon_pruned = dot.ImageRecon(recon_data.Adot.sel(channel=keep), **kwargs)
+
+    img_full_W = _reconstruct_dequantified(recon_full, y_pruned, c_meas_pruned)
+    img_pruned_W = _reconstruct_dequantified(recon_pruned, y_pruned, c_meas_pruned)
+
+    xr.testing.assert_allclose(img_full_W, img_pruned_W)
+
+    # after a reconstruction with pruned channels, the full data set must still be
+    # reconstructed with the full pseudo-inverse
+    img_full = _reconstruct_dequantified(
+        recon_full, recon_data.y, c_meas if apply_c_meas else None
+    )
+    recon_full2 = dot.ImageRecon(recon_data.Adot, **kwargs)
+    img_full2 = _reconstruct_dequantified(
+        recon_full2, recon_data.y, c_meas if apply_c_meas else None
+    )
+    xr.testing.assert_allclose(img_full, img_full2)
+
+
+@pytest.mark.parametrize("recon_mode", ["mua", "conc"])
+def test_image_recon_c_meas_order_independence(recon_data: ReconData, recon_mode):
+    """c_meas is matched to the sensitivity matrix by channel and wavelength labels."""
+    rng = np.random.default_rng(seed=3)
+
+    c_meas = xr.DataArray(
+        rng.uniform(0.5, 2.0, size=recon_data.c_meas.shape),
+        dims=recon_data.c_meas.dims,
+        coords=recon_data.c_meas.coords,
+    )
+    c_meas_shuffled = c_meas.isel(
+        channel=rng.permutation(c_meas.sizes["channel"]), wavelength=[1, 0]
+    ).transpose("wavelength", "channel")
+
+    kwargs = dict(recon_mode=recon_mode, alpha_meas=1e-3, apply_c_meas=True)
+
+    img_ref = _reconstruct_dequantified(
+        dot.ImageRecon(recon_data.Adot, **kwargs), recon_data.y, c_meas
+    )
+    img_shuffled = _reconstruct_dequantified(
+        dot.ImageRecon(recon_data.Adot, **kwargs), recon_data.y, c_meas_shuffled
+    )
+    xr.testing.assert_allclose(img_ref, img_shuffled)
+
+    noise_ref = dot.ImageRecon(recon_data.Adot, **kwargs).get_image_noise(c_meas)
+    noise_shuffled = dot.ImageRecon(recon_data.Adot, **kwargs).get_image_noise(
+        c_meas_shuffled
+    )
+    xr.testing.assert_allclose(
+        noise_ref.transpose("vertex", ...), noise_shuffled.transpose("vertex", ...)
+    )
+
+
+@pytest.mark.parametrize("recon_mode", ["mua", "conc"])
+def test_image_recon_noise_matches_covariance_propagation(
+    recon_data: ReconData, recon_mode
+):
+    """get_image_noise must equal diag(W C W^T) for diagonal C."""
+    rng = np.random.default_rng(seed=4)
+
+    c_meas = xr.DataArray(
+        rng.uniform(0.5, 2.0, size=recon_data.c_meas.shape),
+        dims=recon_data.c_meas.dims,
+        coords=recon_data.c_meas.coords,
+    )
+
+    recon = dot.ImageRecon(
+        recon_data.Adot, recon_mode=recon_mode, alpha_meas=1e-3, apply_c_meas=True
+    )
+    noise = recon.get_image_noise(c_meas)
+
+    if recon_mode == "mua":
+        for wl in recon_data.Adot.wavelength.values:
+            W = _problem_W(recon, wl).transpose("vertex", "channel")
+            C = np.diag(c_meas.sel(wavelength=wl).sel(channel=W.channel.values).values)
+            expected = np.diag(W.values @ C @ W.values.T)
+            np.testing.assert_allclose(noise.sel(wavelength=wl).values, expected)
+    else:
+        W = _problem_W(recon).transpose("flat_vertex", "flat_channel")
+        c = [
+            float(c_meas.sel(wavelength=wl, channel=ch))
+            for wl, ch in zip(W.wavelength.values, W.channel.values)
+        ]
+        expected = np.diag(W.values @ np.diag(c) @ W.values.T)
+        expected = expected.reshape(2, -1)  # (chromo, vertex)
+        np.testing.assert_allclose(
+            noise.transpose("chromo", "vertex").values, expected
+        )
+
+
+def test_image_recon_unknown_channel_raises(recon_data: ReconData):
+    recon = dot.ImageRecon(recon_data.Adot, recon_mode="mua", alpha_meas=1e-6)
+
+    y = recon_data.y.assign_coords(
+        channel=["X" + c for c in recon_data.y.channel.values]
+    )
+    with pytest.raises(ValueError):
+        recon.reconstruct(y)
+
+
+def _mock_gaussian_sbf(Adot: xr.DataArray, n_kernels_brain=6, n_kernels_scalp=3):
+    """A GaussianSpatialBasisFunctions instance with a random sparse kernel matrix."""
+    from scipy.sparse import csr_array
+
+    rng = np.random.default_rng(seed=7)
+    is_brain = Adot.is_brain.values
+    n_vertex = Adot.sizes["vertex"]
+    n_vertex_brain = int(is_brain.sum())
+    n_kernels = n_kernels_brain + n_kernels_scalp
+
+    G = np.zeros((n_kernels, n_vertex))
+    G[:n_kernels_brain, :n_vertex_brain] = rng.uniform(
+        0, 1, (n_kernels_brain, n_vertex_brain)
+    )
+    G[n_kernels_brain:, n_vertex_brain:] = rng.uniform(
+        0, 1, (n_kernels_scalp, n_vertex - n_vertex_brain)
+    )
+    G[rng.uniform(size=G.shape) < 0.3] = 0.0  # make it sparse
+
+    sbf = dot.GaussianSpatialBasisFunctions.__new__(dot.GaussianSpatialBasisFunctions)
+    sbf.verbose = False
+    sbf._G = csr_array(G)
+    sbf._G_kernel = np.arange(n_kernels)
+    sbf._G_kernel_is_brain = np.arange(n_kernels) < n_kernels_brain
+    sbf._G_vertex_is_brain = is_brain.copy()
+    sbf._G_vertex_parcel = None
+    sbf.nkernel_brain = n_kernels_brain
+    sbf.nvertices_brain = n_vertex_brain
+    sbf._compute_H(Adot.transpose("channel", "vertex", "wavelength"))
+    return sbf, G
+
+
+@pytest.mark.parametrize("brain_only", [False, True])
+@pytest.mark.parametrize("alpha_spatial", [None, 1.0])
+@pytest.mark.parametrize("recon_mode", ["mua", "conc"])
+def test_image_noise_with_spatial_basis_functions(
+    recon_data: ReconData, recon_mode, alpha_spatial, brain_only
+):
+    """With SBFs the image noise is diag(G^T W C W^T G).
+
+    Regression test: kernel-space variances were mapped to image space with G
+    (linearly), which ignores the covariance of overlapping kernels and has the
+    wrong scale (off by a vertex dependent factor of 100-2000 in the audit).
+    """
+    rng = np.random.default_rng(seed=5)
+    sbf, G = _mock_gaussian_sbf(recon_data.Adot)
+
+    c_meas = xr.DataArray(
+        rng.uniform(0.5, 2.0, size=recon_data.c_meas.shape),
+        dims=recon_data.c_meas.dims,
+        coords=recon_data.c_meas.coords,
+    )
+
+    recon = dot.ImageRecon(
+        recon_data.Adot,
+        recon_mode=recon_mode,
+        alpha_meas=1e-3,
+        alpha_spatial=alpha_spatial,
+        apply_c_meas=True,
+        brain_only=brain_only,
+        spatial_basis_functions=sbf,
+    )
+    noise = recon.get_image_noise(c_meas)
+
+    if brain_only:
+        G = G[: sbf.nkernel_brain, : sbf.nvertices_brain]
+
+    if recon_mode == "mua":
+        for wl in recon_data.Adot.wavelength.values:
+            W = _problem_W(recon, wl).transpose("kernel", "channel")
+            C = np.diag(c_meas.sel(wavelength=wl).sel(channel=W.channel.values).values)
+            W_img = G.T @ W.values
+            expected = np.diag(W_img @ C @ W_img.T)
+            np.testing.assert_allclose(
+                noise.sel(wavelength=wl).transpose("vertex").values, expected
+            )
+    else:
+        W = _problem_W(recon).transpose("flat_kernel", "flat_channel")
+        c = [
+            float(c_meas.sel(wavelength=wl, channel=ch))
+            for wl, ch in zip(W.wavelength.values, W.channel.values)
+        ]
+        for chromo in ["HbO", "HbR"]:
+            W_c = W.values[W.chromo.values == chromo]
+            W_img = G.T @ W_c
+            expected = np.diag(W_img @ np.diag(c) @ W_img.T)
+            np.testing.assert_allclose(
+                noise.sel(chromo=chromo).transpose("vertex").values, expected
+            )
+
+
+@pytest.mark.parametrize("use_sbf", [False, True])
+@pytest.mark.parametrize("alpha_spatial", [None, 1.0])
+@pytest.mark.parametrize("recon_mode", ["mua", "conc"])
+def test_image_noise_posterior(
+    recon_data: ReconData, recon_mode, alpha_spatial, use_sbf
+):
+    """The posterior variance equals diag(Sigma_p - W A Sigma_p), mapped through G."""
+    rng = np.random.default_rng(seed=6)
+    c_meas = xr.DataArray(
+        rng.uniform(0.5, 2.0, size=recon_data.c_meas.shape),
+        dims=recon_data.c_meas.dims,
+        coords=recon_data.c_meas.coords,
+    )
+
+    sbf, G = _mock_gaussian_sbf(recon_data.Adot) if use_sbf else (None, None)
+
+    recon = dot.ImageRecon(
+        recon_data.Adot,
+        recon_mode=recon_mode,
+        alpha_meas=1e-3,
+        alpha_spatial=alpha_spatial,
+        apply_c_meas=True,
+        lambda_R_conc=1e-6,
+        spatial_basis_functions=sbf,
+    )
+    posterior = recon.get_image_noise_posterior(c_meas).pint.dequantify()
+
+    A = sbf.H if use_sbf else recon_data.Adot
+    A = A.transpose("channel", ..., "wavelength")
+
+    def prior_R(A2d):  # A2d: (channel, space)
+        B = (A2d**2).sum(axis=0)
+        if alpha_spatial is None:
+            return np.ones_like(B)
+        return 1.0 / (B + alpha_spatial * B.max())
+
+    def expected_variance(W, A2d, R):
+        cov = np.diag(R) - (W @ A2d) * R[None, :]
+        if use_sbf:
+            return np.diag(G.T @ cov @ G)
+        return np.diag(cov)
+
+    if recon_mode == "mua":
+        lambda_R = recon.compute_lambda_R_indirect()
+        for wl in recon_data.Adot.wavelength.values:
+            W = _problem_W(recon, wl)
+            W = W.transpose(W.dims[0], "channel").values
+            A2d = A.sel(wavelength=wl).values
+            R = float(lambda_R.sel(wavelength=wl)) * prior_R(A2d)
+            np.testing.assert_allclose(
+                posterior.sel(wavelength=wl).transpose("vertex").values,
+                expected_variance(W, A2d, R),
+                rtol=1e-8,
+            )
+    else:
+        A_stacked = fwm.ForwardModel.compute_stacked_sensitivity(A)
+        W = _problem_W(recon)
+        W = W.transpose(W.dims[0], "flat_channel")
+        R = 1e-6 * prior_R(A_stacked.values)
+        chromo = A_stacked[A_stacked.dims[1]].chromo.values
+        for c in ["HbO", "HbR"]:
+            mask = chromo == c
+            W_c = W.values[mask]
+            A_c = A_stacked.values[:, mask]
+            np.testing.assert_allclose(
+                posterior.sel(chromo=c).transpose("vertex").values,
+                expected_variance(W_c, A_c, R[mask]),
+                rtol=1e-8,
+            )
+
+
 @pytest.mark.parametrize("recon_mode", ["conc", "mua2conc"])
 def test_image_noise_posterior_requires_lambda_R_conc(recon_data, recon_mode):
     def posterior(lambda_R_conc):
@@ -136,6 +477,46 @@ def test_image_noise_posterior_requires_lambda_R_conc(recon_data, recon_mode):
     noise2 = posterior(2.0).pint.to("molar**2").pint.dequantify()
     assert (noise1 >= 0).all()
     np.testing.assert_allclose(noise2.values, 2 * noise1.values, rtol=1e-6)
+
+
+def test_gaussian_sbf_downsample_mesh_uses_mask_positionally():
+    from cedalion import units
+
+    sbf = dot.GaussianSpatialBasisFunctions.__new__(
+        dot.GaussianSpatialBasisFunctions
+    )
+    sbf.verbose = False
+
+    mesh = xr.DataArray(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+        ],
+        dims=("label", "mni"),
+        coords={"label": [0, 1, 2]},
+        attrs={"units": "mm"},
+    ).pint.quantify()
+
+    # Mimic the scalp part of a sensitivity matrix: same positional length as
+    # the scalp mesh, but global vertex labels instead of local surface labels.
+    mask = xr.DataArray(
+        [True, False, True],
+        dims=("vertex",),
+        coords={"vertex": [25000, 25001, 25002]},
+    )
+
+    result = sbf._downsample_mesh(
+        mesh,
+        threshold=0.5 * units.mm,
+        mask=mask,
+    )
+
+    assert result.sizes["vertex"] == 2
+    np.testing.assert_allclose(
+        result.pint.dequantify().values,
+        [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+    )
 
 
 def test_compute_lambda_R_indirect(recon_data: ReconData):
@@ -331,8 +712,9 @@ def reference_prior(M, alpha_spatial):
     return 1 / (B + alpha_spatial * B.max())
 
 
-def reference_W(M, alpha_spatial, c=None):
-    R = reference_prior(M, alpha_spatial)
+def reference_W(M, alpha_spatial, c=None, R=None):
+    if R is None:
+        R = reference_prior(M, alpha_spatial)
     F = (M * R) @ M.T
     lambda_meas = ALPHA_MEAS * np.max(np.linalg.eigvalsh(F))
     C = np.eye(len(F)) if c is None else np.diag(c)
@@ -434,6 +816,63 @@ def test_reconstruct_matches_dense_reference(
     expected = reference_image(u, P, recon_mode, case.E)
 
     assert_matches(image_values(actual, recon_mode, ("vertex", "time")), expected)
+
+
+@pytest.mark.parametrize("brain_only", [False, True])
+@pytest.mark.parametrize("use_sbf", [False, True])
+@pytest.mark.parametrize("recon_mode", MODES)
+def test_per_compartment_normalization_matches_dense_reference(
+    dense_case: DenseCase, recon_mode, use_sbf, brain_only
+):
+    case = dense_case
+    alpha_spatial = 1e-2
+
+    recon = dot.ImageRecon(
+        case.Adot,
+        recon_mode=recon_mode,
+        brain_only=brain_only,
+        spatial_basis_functions=case.sbf if use_sbf else None,
+        alpha_meas=ALPHA_MEAS,
+        alpha_spatial=alpha_spatial,
+        spatial_normalization="per_compartment",
+    )
+    actual = recon.reconstruct(case.y)
+
+    S, P = reference_basis(case.Adot, case.G, use_sbf, brain_only)
+    n_brain = N_KERNEL_BRAIN if use_sbf else N_BRAIN
+    unknown_is_brain = np.arange(S.shape[1]) < n_brain
+
+    u = []
+    for M, y in zip(
+        reference_matrices(case, S, recon_mode),
+        reference_rows(case.y.values, recon_mode),
+    ):
+        # brain and scalp columns are scaled by the maximum of their compartment
+        is_brain = np.tile(unknown_is_brain, M.shape[1] // S.shape[1])
+        B = np.sum(M**2, axis=0)
+        if is_brain.all():
+            b = B.max()
+        else:
+            b = np.where(is_brain, B[is_brain].max(), B[~is_brain].max())
+        R = 1 / (B + alpha_spatial * b)
+        u.append(reference_W(M, alpha_spatial, R=R) @ y)
+    expected = reference_image(u, P, recon_mode, case.E)
+
+    assert_matches(image_values(actual, recon_mode, ("vertex", "time")), expected)
+
+    if not brain_only:
+        # the normalization matters, i.e. the test can tell it from 'global'
+        recon = dot.ImageRecon(
+            case.Adot,
+            recon_mode=recon_mode,
+            spatial_basis_functions=case.sbf if use_sbf else None,
+            alpha_meas=ALPHA_MEAS,
+            alpha_spatial=alpha_spatial,
+        )
+        assert not np.allclose(
+            image_values(recon.reconstruct(case.y), recon_mode, ("vertex", "time")),
+            expected,
+        )
 
 
 @pytest.mark.parametrize("apply_c_meas", [False, True])
