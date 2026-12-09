@@ -1292,27 +1292,35 @@ class ImageRecon:
     def get_image_noise(self, c_meas: xr.DataArray | list[xr.DataArray]):
         """Compute image noise/variance estimates.
 
+        Propagates the measurement variances through the pseudo-inverse:
+        diag(W @ diag(c_meas) @ W.T). If apply_c_meas is set, the time-averaged
+        c_meas is also used for the measurement regularization of W.
+
         Args:
-            c_meas: Measurement covariance matrix. A list of these if Adot is a list.
+            c_meas: Diagonal elements of the measurement covariance matrix.
+                dims: wavelength x channel and optionally time. A list of these if
+                Adot is a list. Channels may be a subset of the sensitivity's
+                channels, e.g. after pruning.
 
         Returns:
-            xr.DataArray: Image noise estimates.
+            xr.DataArray: Image noise estimates, time resolved if c_meas is.
         """
 
         if c_meas is None:
             raise ValueError("c_meas cannot be None for noise computation")
 
-        rows = _stack_measurements(_as_list(c_meas)).indexes["flat_channel"]
-        c_meas = self._update_W(rows, c_meas)
+        # dims: (..., flat_channel)
+        c_meas_stacked = _stack_measurements(
+            [c.pint.dequantify() for c in _as_list(c_meas)]
+        )
 
-        if c_meas is None:
-            raise ValueError("c_meas cannot be None for noise computation")
+        self._update_W(c_meas_stacked.indexes["flat_channel"], c_meas)
 
         # Compute noise variance: diag(W @ C_meas @ W.T)
-        noise_var = []
+        noise_var = []  # each with dims: (unknowns, ...)
         for problem, W in zip(self._W_problems, self._W):
-            c = _select_rows(c_meas, problem.rows, "c_meas")
-            noise_var.append((W**2 * c).sum("flat_channel"))  # dims: (unknowns)
+            c = _select_rows(c_meas_stacked, problem.rows, "c_meas")
+            noise_var.append(xrutils.contract(W**2, c, "flat_channel"))
 
         return self._variance_to_conc(self._to_image(noise_var))
 
@@ -1322,9 +1330,7 @@ class ImageRecon:
     def _update_and_hash_cmeas(self, c_meas):
         if self.apply_c_meas:
             if c_meas is None:
-                raise NotImplementedError(
-                    "c_meas must be provided when apply_c_meas is set."
-                )
+                raise ValueError("c_meas must be provided when apply_c_meas is set.")
             else:
                 c_meas = [c.pint.dequantify() for c in _as_list(c_meas)]
         else:
@@ -1351,17 +1357,13 @@ class ImageRecon:
 
 
     def _update_W(self, rows: pd.MultiIndex, c_meas):
-        """(Re-)calculate W when rows or c_meas are new and return the processed c_meas.
+        """(Re-)calculate W when rows or c_meas are new.
 
         Args:
             rows: The measured (wavelength, channel) pairs. Rows of the sensitivity
                 that are not measured, e.g. pruned channels, are removed from the
                 problems before W is calculated.
-            c_meas: Measurement variances or None.
-
-        Returns:
-            The time-averaged c_meas used for the measurement regularization or None.
-                dims: (flat_channel,)
+            c_meas: Measurement variances or None. Only used if apply_c_meas is set.
         """
 
         all_rows = self._problems[0].rows.append([p.rows for p in self._problems[1:]])
@@ -1383,8 +1385,6 @@ class ImageRecon:
                 self._restrict_problem(p, m) for p, m in zip(self._problems, measured)
             ]
             self._W = [self._calculate_W(p, c_meas) for p in self._W_problems]
-
-        return c_meas
 
 
     def _restrict_problem(

@@ -372,12 +372,19 @@ def test_reconstruct_matches_dense_reference(
     assert_matches(image_values(actual, recon_mode, ("vertex", "time")), expected)
 
 
+@pytest.mark.parametrize("apply_c_meas", [False, True])
 @pytest.mark.parametrize("alpha_spatial", [None, 1e-2])
 @pytest.mark.parametrize("brain_only", [False, True])
 @pytest.mark.parametrize("use_sbf", [False, True])
 @pytest.mark.parametrize("recon_mode", MODES)
 def test_image_noise_matches_dense_reference(
-    request, dense_case: DenseCase, recon_mode, use_sbf, brain_only, alpha_spatial
+    request,
+    dense_case: DenseCase,
+    recon_mode,
+    use_sbf,
+    brain_only,
+    alpha_spatial,
+    apply_c_meas,
 ):
     if use_sbf:
         xfail(request, REASON_LINEAR_G)
@@ -391,7 +398,7 @@ def test_image_noise_matches_dense_reference(
         spatial_basis_functions=case.sbf if use_sbf else None,
         alpha_meas=ALPHA_MEAS,
         alpha_spatial=alpha_spatial,
-        apply_c_meas=True,
+        apply_c_meas=apply_c_meas,
     )
     actual = recon.get_image_noise(case.c_meas)
 
@@ -401,11 +408,62 @@ def test_image_noise_matches_dense_reference(
 
     cov = []
     for M, c in zip(matrices, c_rows):
-        W = reference_W(M, alpha_spatial, c)
+        W = reference_W(M, alpha_spatial, c if apply_c_meas else None)
         cov.append(W @ np.diag(c) @ W.T)
     expected = reference_image_variance(cov, P, recon_mode, case.E)
 
     assert_matches(variance_values(actual, recon_mode), expected)
+
+
+@pytest.mark.parametrize("apply_c_meas", [False, True])
+@pytest.mark.parametrize("recon_mode", MODES)
+def test_image_noise_follows_time_resolved_c_meas(
+    dense_case: DenseCase, recon_mode, apply_c_meas
+):
+    case = dense_case
+    scales = [1.0, 2.0, 5.0]
+    c_meas = xr.concat([s * case.c_meas for s in scales], dim="time")
+    c_meas = c_meas.assign_coords(time=np.arange(len(scales), dtype=float))
+
+    recon = dot.ImageRecon(
+        case.Adot,
+        recon_mode=recon_mode,
+        alpha_meas=ALPHA_MEAS,
+        apply_c_meas=apply_c_meas,
+    )
+    actual = recon.get_image_noise(c_meas)
+
+    # W is regularized with the time-averaged c_meas
+    S, P = reference_basis(case.Adot, case.G, False, False)
+    matrices = reference_matrices(case, S, recon_mode)
+    c_rows = reference_rows(case.c_meas.values, recon_mode)
+    mean_scale = np.mean(scales)
+
+    for i, scale in enumerate(scales):
+        cov = []
+        for M, c in zip(matrices, c_rows):
+            W = reference_W(M, None, mean_scale * c if apply_c_meas else None)
+            cov.append(W @ np.diag(scale * c) @ W.T)
+        expected = reference_image_variance(cov, P, recon_mode, case.E)
+
+        assert_matches(variance_values(actual.isel(time=i), recon_mode), expected)
+
+
+def test_image_noise_of_pruned_channels(dense_case: DenseCase):
+    case = dense_case
+    c_meas = case.c_meas.isel(channel=slice(3, None))
+
+    recon = dot.ImageRecon(case.Adot, recon_mode="conc", alpha_meas=ALPHA_MEAS)
+    actual = recon.get_image_noise(c_meas)
+
+    # the noise of the reconstruction from the remaining channels
+    S, P = reference_basis(case.Adot, case.G, False, False)
+    (M,) = reference_matrices(case, S[3:], "conc")
+    (c,) = reference_rows(c_meas.values, "conc")
+    W = reference_W(M, None)
+    expected = reference_image_variance([W @ np.diag(c) @ W.T], P, "conc", case.E)
+
+    assert_matches(variance_values(actual, "conc"), expected)
 
 
 @pytest.mark.parametrize("lambda_R_conc", [None, 1.0])
