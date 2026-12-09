@@ -474,27 +474,83 @@ def test_channel_order_of_y_is_irrelevant(dense_case: DenseCase, recon_mode):
     )
 
 
+@pytest.mark.parametrize("alpha_spatial", [None, 1e-2])
 @pytest.mark.parametrize("recon_mode", MODES)
-def test_pruned_channels_are_matched_by_label(dense_case: DenseCase, recon_mode):
+def test_pruned_channels_do_not_contribute(
+    dense_case: DenseCase, recon_mode, alpha_spatial
+):
     case = dense_case
     n_pruned = 3
 
-    recon = dot.ImageRecon(case.Adot, recon_mode=recon_mode, alpha_meas=ALPHA_MEAS)
+    recon = dot.ImageRecon(
+        case.Adot,
+        recon_mode=recon_mode,
+        alpha_meas=ALPHA_MEAS,
+        alpha_spatial=alpha_spatial,
+    )
     actual = recon.reconstruct(case.y.isel(channel=slice(n_pruned, None)))
 
-    # pruning keeps W, which was calculated from all channels, and drops the columns
+    # W is calculated from the sensitivity of the remaining channels only
     S, P = reference_basis(case.Adot, case.G, False, False)
-    matrices = reference_matrices(case, S, recon_mode)
+    matrices = reference_matrices(case, S[n_pruned:], recon_mode)
 
-    y = case.y.values.copy()
-    y[:n_pruned] = 0.0
     u = [
-        reference_W(M, None) @ y_row
-        for M, y_row in zip(matrices, reference_rows(y, recon_mode))
+        reference_W(M, alpha_spatial) @ y_row
+        for M, y_row in zip(
+            matrices, reference_rows(case.y.values[n_pruned:], recon_mode)
+        )
     ]
     expected = reference_image(u, P, recon_mode, case.E)
 
     assert_matches(image_values(actual, recon_mode, ("vertex", "time")), expected)
+
+    # W follows the channels of y
+    assert_matches(
+        image_values(recon.reconstruct(case.y), recon_mode, ("vertex", "time")),
+        image_values(
+            dot.ImageRecon(
+                case.Adot,
+                recon_mode=recon_mode,
+                alpha_meas=ALPHA_MEAS,
+                alpha_spatial=alpha_spatial,
+            ).reconstruct(case.y),
+            recon_mode,
+            ("vertex", "time"),
+        ),
+    )
+
+
+@pytest.mark.parametrize("recon_mode", MODES)
+def test_channel_pruned_at_one_wavelength(dense_case: DenseCase, recon_mode):
+    case = dense_case
+
+    # channel C00 is pruned at 760 nm only
+    y = [
+        case.y.sel(wavelength=[760.0]).isel(channel=slice(1, None)),
+        case.y.sel(wavelength=[850.0]),
+    ]
+    recon = dot.ImageRecon(case.Adot, recon_mode=recon_mode, alpha_meas=ALPHA_MEAS)
+    actual = recon.reconstruct(y)
+
+    S, P = reference_basis(case.Adot, case.G, False, False)
+    matrices = reference_matrices(case, S, recon_mode)
+    values = reference_rows(case.y.values, recon_mode)
+
+    # (760 nm, C00) is the first row of the first problem in all modes
+    matrices[0], values[0] = matrices[0][1:], values[0][1:]
+
+    u = [reference_W(M, None) @ v for M, v in zip(matrices, values)]
+    expected = reference_image(u, P, recon_mode, case.E)
+
+    assert_matches(image_values(actual, recon_mode, ("vertex", "time")), expected)
+
+
+@pytest.mark.parametrize("recon_mode", ["mua", "mua2conc"])
+def test_y_without_a_wavelength_is_rejected(dense_case: DenseCase, recon_mode):
+    recon = dot.ImageRecon(dense_case.Adot, recon_mode=recon_mode)
+
+    with pytest.raises(ValueError, match="no channels at wavelength"):
+        recon.reconstruct(dense_case.y.sel(wavelength=[850.0]))
 
 
 @pytest.mark.parametrize("recon_mode", MODES)

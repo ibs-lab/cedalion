@@ -173,6 +173,28 @@ def _stack_measurements(arrays: list[xr.DataArray]) -> xr.DataArray:
     return stacked
 
 
+def _select_rows(
+    stacked: xr.DataArray, rows: pd.MultiIndex, name: str
+) -> xr.DataArray:
+    """Select (wavelength, channel) pairs of a stacked array in the order of rows.
+
+    Args:
+        stacked: An array as returned by _stack_measurements. dims: (..., flat_channel)
+        rows: The (wavelength, channel) pairs to select.
+        name: The name of the array in error messages.
+
+    Returns:
+        The selected pairs, without flat_channel index. dims: (..., flat_channel)
+    """
+
+    indices = stacked.indexes["flat_channel"].get_indexer(rows)
+
+    if np.any(indices < 0):
+        raise ValueError(f"{name} misses channel(s) of the sensitivity matrix!")
+
+    return stacked.reset_index("flat_channel").isel(flat_channel=indices)
+
+
 class SpatialBasisFunctions(ABC):
     """Base for SBF implementations."""
 
@@ -1213,11 +1235,14 @@ class ImageRecon:
             E = nirs.get_extinction_coefficients("prahl", self._wavelengths)
             self._mua2conc = xrutils.pinv(E)
 
-        # W invalidates when C_meas changes
-        # the pseudo_inverses (W=R@A.T@inv(F + lambda_meas C)) of each problem
+        # W invalidates when C_meas or the measured channels change.
+        # The problems restricted to the measured channels, e.g. after pruning,
+        self._W_problems: list[_LinearProblem] = None
+        # their pseudo_inverses (W=R@A.T@inv(F + lambda_meas C)), each
         # with dims (unknowns, flat_channel)
         self._W: list[xr.DataArray] = None
-        self._W_input_hash: str = None  # a hash of C_meas. recompute W on C_meas change
+        # identifies C_meas and the measured channels. recompute W on change
+        self._W_key: tuple = None
 
 
     def reconstruct(
@@ -1229,7 +1254,9 @@ class ImageRecon:
 
         Measurements are matched to the sensitivity by their wavelength and channel
         labels. y may contain fewer channels than the sensitivity, e.g. after pruning,
-        but no channels that the sensitivity lacks.
+        but no channels that the sensitivity lacks. The pseudo-inverse is then
+        calculated from the sensitivity of the measured channels only, so pruned
+        channels do not contribute to the reconstruction.
 
         Args:
             y: optical density time series or time point data. In probes in which not
@@ -1243,9 +1270,10 @@ class ImageRecon:
         """
 
         # y is optical density and dimensionless. Dequantify.
-        y = [ts.pint.dequantify() for ts in _as_list(y)]
+        # dims: (..., flat_channel)
+        y = _stack_measurements([ts.pint.dequantify() for ts in _as_list(y)])
 
-        self._update_W(c_meas)
+        self._update_W(y.indexes["flat_channel"], c_meas)
 
         img = self._to_image(self._apply_W(y))
 
@@ -1271,15 +1299,19 @@ class ImageRecon:
             xr.DataArray: Image noise estimates.
         """
 
-        c_meas = self._update_W(c_meas)
+        if c_meas is None:
+            raise ValueError("c_meas cannot be None for noise computation")
+
+        rows = _stack_measurements(_as_list(c_meas)).indexes["flat_channel"]
+        c_meas = self._update_W(rows, c_meas)
 
         if c_meas is None:
             raise ValueError("c_meas cannot be None for noise computation")
 
         # Compute noise variance: diag(W @ C_meas @ W.T)
         noise_var = []
-        for problem, W in zip(self._problems, self._W):
-            c = xr.DataArray(self._cmeas_of_rows(c_meas, problem), dims="flat_channel")
+        for problem, W in zip(self._W_problems, self._W):
+            c = _select_rows(c_meas, problem.rows, "c_meas")
             noise_var.append((W**2 * c).sum("flat_channel"))  # dims: (unknowns)
 
         return self._variance_to_conc(self._to_image(noise_var))
@@ -1318,16 +1350,69 @@ class ImageRecon:
         return c_meas, new_W_input_hash
 
 
-    def _update_W(self, c_meas):
-        """(Re-)calculate W when c_meas is new and return the processed c_meas."""
+    def _update_W(self, rows: pd.MultiIndex, c_meas):
+        """(Re-)calculate W when rows or c_meas are new and return the processed c_meas.
 
-        c_meas, new_W_input_hash = self._update_and_hash_cmeas(c_meas)
+        Args:
+            rows: The measured (wavelength, channel) pairs. Rows of the sensitivity
+                that are not measured, e.g. pruned channels, are removed from the
+                problems before W is calculated.
+            c_meas: Measurement variances or None.
 
-        if new_W_input_hash != self._W_input_hash:
-            self._W_input_hash = new_W_input_hash
-            self._W = [self._calculate_W(p, c_meas) for p in self._problems]
+        Returns:
+            The time-averaged c_meas used for the measurement regularization or None.
+                dims: (flat_channel,)
+        """
+
+        all_rows = self._problems[0].rows.append([p.rows for p in self._problems[1:]])
+        unknown = ~rows.isin(all_rows)
+        if np.any(unknown):
+            raise ValueError(
+                "This data contains channels which are not in the sensitivity matrix: "
+                + ", ".join(f"{ch} ({wl} nm)" for wl, ch in rows[unknown][:5])
+            )
+
+        c_meas, c_meas_hash = self._update_and_hash_cmeas(c_meas)
+
+        measured = [p.rows.isin(rows) for p in self._problems]
+        key = (c_meas_hash, np.concatenate(measured).tobytes())
+
+        if key != self._W_key:
+            self._W_key = key
+            self._W_problems = [
+                self._restrict_problem(p, m) for p, m in zip(self._problems, measured)
+            ]
+            self._W = [self._calculate_W(p, c_meas) for p in self._W_problems]
 
         return c_meas
+
+
+    def _restrict_problem(
+        self, problem: _LinearProblem, measured: np.ndarray
+    ) -> _LinearProblem:
+        """Remove the rows of a problem that are not measured.
+
+        Args:
+            problem: The problem with all rows of the sensitivity.
+            measured: Boolean mask of the rows that are measured.
+
+        Returns:
+            The problem with the measured rows only.
+        """
+
+        if measured.all():
+            return problem
+
+        if not measured.any():
+            if problem.wavelength is None:
+                raise ValueError("This data contains no channels of the sensitivity.")
+            raise ValueError(
+                f"This data contains no channels at wavelength {problem.wavelength}."
+            )
+
+        return self._make_problem(
+            problem.A.isel(flat_channel=measured), problem.wavelength
+        )
 
 
     def _build_problems(self) -> list[_LinearProblem]:
@@ -1461,7 +1546,7 @@ class ImageRecon:
 
         # shape: (flat_channel, flat_channel)
         if c_meas is not None:
-            C = np.diag(self._cmeas_of_rows(c_meas, problem))
+            C = np.diag(_select_rows(c_meas, problem.rows, "c_meas").values)
         else:
             C = np.eye(A.shape[0])
 
@@ -1472,65 +1557,25 @@ class ImageRecon:
         return W.assign_coords(xrutils.coords_from_other(A, dims=W.dims))
 
 
-    def _cmeas_of_rows(
-        self, c_meas: xr.DataArray, problem: _LinearProblem
-    ) -> np.ndarray:
-        """Select the elements of stacked c_meas that belong to the rows of a problem.
-
-        Args:
-            c_meas: Measurement variances. dims: (flat_channel,)
-            problem: The problem whose rows are selected.
-
-        Returns:
-            The variances of the problem's rows.
-        """
-
-        indices = c_meas.indexes["flat_channel"].get_indexer(problem.rows)
-
-        if np.any(indices < 0):
-            raise ValueError("c_meas misses channel(s) of the sensitivity matrix!")
-
-        return c_meas.values[indices]
-
-
     # --- IMAGE RECONSTRUCTION METHODS ---
-    def _apply_W(self, y: list[cdt.NDTimeSeries]) -> list[xr.DataArray]:
+    def _apply_W(self, y: xr.DataArray) -> list[xr.DataArray]:
         """Multiply each problem's W with its measurements.
 
-        Measurements are matched to W by their (wavelength, channel) labels. y may
-        contain less channels than W due to pruning.
+        Measurements are matched to W by their (wavelength, channel) labels.
 
         Args:
-            y: Optical density measurement data with wavelength dimension. A list,
-                e.g. of time series of channel groups with different wavelengths.
+            y: Optical density measurement data as returned by _stack_measurements.
+                It must contain the rows of all problems in self._W_problems.
+                dims: (..., flat_channel)
 
         Returns:
             The unknowns of each problem.
         """
 
-        y = _stack_measurements(y)  # dims: (..., flat_channel)
-        y_rows = y.indexes["flat_channel"]
-        y = y.reset_index("flat_channel")
-
-        problem_rows = [p.rows for p in self._problems]
-        unknown = ~y_rows.isin(problem_rows[0].append(problem_rows[1:]))
-        if np.any(unknown):
-            raise ValueError(
-                "y contains channels which are not in the sensitivity matrix: "
-                + ", ".join(f"{ch} ({wl} nm)" for wl, ch in y_rows[unknown][:5])
-            )
-
         unknowns = []  # each with dims: (unknowns, ...)
-        for problem, W in zip(self._problems, self._W):
-            indices = y_rows.get_indexer(problem.rows)
-            measured = indices >= 0
-
+        for problem, W in zip(self._W_problems, self._W):
             unknowns.append(
-                xrutils.contract(
-                    W.isel(flat_channel=measured),
-                    y.isel(flat_channel=indices[measured]),
-                    "flat_channel",
-                )
+                xrutils.contract(W, _select_rows(y, problem.rows, "y"), "flat_channel")
             )
 
         return unknowns
@@ -1592,7 +1637,12 @@ class ImageRecon:
             xr.DataArray: Posterior variance of reconstructed images.
         """
 
-        self._update_W(c_meas)
+        if c_meas is None:
+            rows = self._problems[0].rows.append([p.rows for p in self._problems[1:]])
+        else:
+            rows = _stack_measurements(_as_list(c_meas)).indexes["flat_channel"]
+
+        self._update_W(rows, c_meas)
 
         if self.recon_mode == "conc":
             lambda_R = [1.0 if self.lambda_R_conc is None else self.lambda_R_conc]
@@ -1600,11 +1650,11 @@ class ImageRecon:
             lambda_R_indirect = self.compute_lambda_R_indirect()
             lambda_R = [
                 lambda_R_indirect.sel(wavelength=p.wavelength).values
-                for p in self._problems
+                for p in self._W_problems
             ]
 
         mse_lst = []
-        for problem, W, lambda_R_problem in zip(self._problems, self._W, lambda_R):
+        for problem, W, lambda_R_problem in zip(self._W_problems, self._W, lambda_R):
             # R, s and the posterior variance have dims (unknowns)
             R = lambda_R_problem * self._calculate_prior_R(problem.A)
 
