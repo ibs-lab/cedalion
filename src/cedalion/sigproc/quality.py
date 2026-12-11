@@ -1399,3 +1399,70 @@ def mask_to_segments(
         if maskv[start] == value
     ]
     return segments
+
+
+@cdc.validate_schemas
+def detect_artifacts_dl(
+    amplitudes: cdt.NDTimeSeries,
+    model_path: str | None = None,
+    overlap: bool = False,
+    batch_size: int = 256,
+) -> tuple[xr.DataArray, xr.DataArray]:
+    """Detect fNIRS artifacts per channel and timepoint with a pretrained ONNX model.
+
+    Args:
+        amplitudes (:class:`NDTimeSeries`, (channel, wavelength, time)): raw CW
+            amplitude time series.
+        model_path: path to an exported `.onnx` model file. If None, uses the model
+            bundled with `fnirs-artifact-detector` if installed.
+        overlap: if True, average two half-window shifted tilings (slower).
+        batch_size: number of 30 s tiles processed per ONNX Runtime batch.
+
+    Returns:
+        A tuple `(labels, clean_mask)` with dimensions `(channel, time)`:
+
+        - `labels`: integer class IDs per timepoint (`attrs["class_names"]` maps IDs
+          to class names, e.g. `clean`, `motion`, `saturation`, `low_quality`,
+          `low_intensity`).
+        - `clean_mask`: boolean mask (`True` = clean, `False` = artifact).
+    """
+    from . import _dl_artifact as dl
+
+    path = dl.resolve_model_path(model_path)
+    session, meta = dl.load_session(path)
+
+    amp = amplitudes.transpose("channel", "wavelength", "time")
+    fs_in = float(sampling_rate(amp).to(units.Hz).magnitude)
+    fs_model = meta["trained_fs"]
+    resampled = bool(fs_model) and abs(fs_in / fs_model - 1.0) > 0.01
+
+    model_amp = dl.resample_amp(amp, fs_model) if resampled else amp
+    model_amp = repair_amp(model_amp, median_len=3, interp_nan=True)
+    model_od = cedalion.nirs.cw.int2od(model_amp)
+    fs_used = float(sampling_rate(model_amp).to(units.Hz).magnitude)
+
+    premask = (
+        dl.sci_psp_premask(model_amp, meta["premask"])
+        if meta["n_premask_rows"] and meta["premask"]
+        else None
+    )
+    amp_np = model_amp.pint.dequantify().values.astype(np.float32)
+    od_np = model_od.pint.dequantify().values.astype(np.float32)
+
+    probs = dl.predict_recording(session, meta, amp_np, od_np, premask, overlap, batch_size)
+    pred = dl.decode(probs, amp_np, fs_used, meta)
+
+    if resampled:
+        t = amp.time.values.astype(float)
+        nearest = np.clip(np.rint((t - t[0]) * fs_used).astype(int), 0, pred.shape[-1] - 1)
+        pred = pred[:, nearest]
+
+    coords = {k: c for k, c in amp.coords.items() if set(c.dims) <= {"channel", "time"}}
+    labels = xr.DataArray(
+        pred,
+        dims=("channel", "time"),
+        coords=coords,
+        attrs={"class_names": meta["class_names"]},
+    )
+    clean_mask = xr.DataArray(pred == 0, dims=("channel", "time"), coords=coords)
+    return labels, clean_mask
