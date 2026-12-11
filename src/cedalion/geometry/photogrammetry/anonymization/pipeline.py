@@ -95,14 +95,19 @@ def anonymize_scan(
     Raises:
         ValueError: If a required landmark is missing or lies more than
             ``MAX_LANDMARK_DISTANCE_MM`` from the nearest vertex of the surface,
-            or if the landmarks are mirrored (Nz and Iz are swapped, LPA and RPA
-            are swapped, or the scan is mirrored; see ``align_to_ctf``).
+            if the landmarks are mirrored (Nz and Iz are swapped, LPA and RPA
+            are swapped, or the scan is mirrored; see ``align_to_ctf``), or if
+            ``return_frame`` is neither ``"digitized"`` nor ``"ctf"``.
         CRSMismatchError: If surface and landmarks are in different CRSs.
         NotImplementedError: If the surface is not in mm, because the radii and
             the cap-detection parameters are mm values.
         RuntimeError: If fewer than ``min_remaining_frac`` of the vertices
             survive the masking.
     """
+    if return_frame not in ("digitized", "ctf"):
+        raise ValueError(
+            f'return_frame must be "digitized" or "ctf", got {return_frame!r}.'
+        )
     landmarks = normalize_landmarks_labels(landmarks)
     labels = list(landmarks["label"].values)
     missing = set(_REQUIRED_LABELS) - set(labels)

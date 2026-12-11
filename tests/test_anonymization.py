@@ -863,6 +863,17 @@ def test_anonymize_scan_return_frame_ctf(head_like_surface, axis_normalized_land
     assert surface_anon.crs == "ctf"
 
 
+@pytest.mark.parametrize("return_frame", ["CTF", "scan"])
+def test_anonymize_scan_raises_on_unknown_return_frame(
+    head_like_surface, axis_normalized_landmarks, return_frame
+):
+    """A return_frame other than "digitized" or "ctf" is rejected."""
+    with pytest.raises(ValueError, match="return_frame must be"):
+        anonymize_scan(
+            head_like_surface, axis_normalized_landmarks, return_frame=return_frame
+        )
+
+
 def test_anonymize_scan_raises_on_missing_landmark(
     head_like_surface, axis_normalized_landmarks
 ):
