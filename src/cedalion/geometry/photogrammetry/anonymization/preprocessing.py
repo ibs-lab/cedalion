@@ -212,11 +212,11 @@ def revert_to_einstar_frame(
     landmarks: cdt.LabeledPoints,
     T_align: cdt.AffineTransform,
 ) -> tuple[cdc.TrimeshSurface, cdt.LabeledPoints]:
-    """Map an aligned surface and landmarks back into the raw Einstar CRS.
+    """Map an aligned surface and landmarks back into the CRS of the scan.
 
     Applies the inverse of ``T_align``, so the returned mesh and landmarks land
     back in the CRS the original ``align_to_ctf`` was called from (i.e.
-    ``T_align.dims[1]``), matching ``read_einstar_obj``'s output.
+    ``T_align.dims[1]``), whatever its name and scanner.
 
     Note that ``isolate_head`` is not invertible: the returned mesh is still
     head-only even though its coordinates are in the original CRS.

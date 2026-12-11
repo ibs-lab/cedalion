@@ -45,7 +45,7 @@ def anonymize_scan(
     min_remaining_frac: float = 0.20,
     return_frame: Literal["digitized", "ctf"] = "digitized",
 ) -> tuple[cdc.TrimeshSurface, cdt.LabeledPoints]:
-    """Run the full face-anonymization pipeline on a raw Einstar scan.
+    """Run the full face-anonymization pipeline on a raw photogrammetry scan.
 
     The landmarks must lie on the scan: each of them must be within
     ``MAX_LANDMARK_DISTANCE_MM`` of a vertex of the surface.
@@ -61,9 +61,9 @@ def anonymize_scan(
        each landmark and a midline nasion strip up to the cap.
     5. ``delete_masked_vertices``: drop triangles touching any masked
        vertex, keeping UVs in sync.
-    6. (default) ``revert_to_einstar_frame``: return to ``crs="digitized"``
-       so the output matches ``read_einstar_obj``'s convention and can be
-       fed to ``save_anonymized_scan`` and downstream co-registration.
+    6. (default) ``revert_to_einstar_frame``: map back into the CRS of
+       ``surface``, so the output overlays the input scan and can be fed to
+       ``save_anonymized_scan`` and downstream co-registration.
 
     Args:
         surface: TrimeshSurface with a defined CRS (typically ``"digitized"``
@@ -84,8 +84,9 @@ def anonymize_scan(
             masking, otherwise a ``RuntimeError`` is raised. Catches
             pathological inputs that would silently produce a near-empty
             mesh. Set to ``0`` to disable the post-condition.
-        return_frame: ``"digitized"`` (default) reverts back to the raw
-            Einstar frame; ``"ctf"`` keeps the CTF coordinate system.
+        return_frame: ``"digitized"`` (default) maps the result back into the
+            CRS of ``surface``, whatever its name and scanner; ``"ctf"`` keeps
+            the CTF coordinate system.
 
     Returns:
         Tuple of (anonymized_surface, anonymized_landmarks). CRS is

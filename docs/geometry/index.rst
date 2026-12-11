@@ -69,18 +69,26 @@ A minimal run:
 
 .. code-block:: python
 
+   import cedalion
    import cedalion.io
    from cedalion.geometry.photogrammetry.anonymization import (
        anonymize_scan,
        save_anonymized_scan,
    )
 
-   surface = cedalion.io.read_einstar_obj("scan.obj")
+   # Units of the coordinates in the file: Einstar writes mm, Scaniverse m.
+   # The anonymization works in mm, so the scan is scaled to mm.
+   scan_units = cedalion.units.mm
+   surface = cedalion.io.read_einstar_obj("scan.obj", units=scan_units)
+   surface.mesh.apply_scale((1 * scan_units).to(cedalion.units.mm).magnitude)
+   surface.units = cedalion.units.mm
+
+   # landmarks in mm, in the frame of the scan scaled to mm
    landmarks = cedalion.io.load_tsv("landmarks.tsv", crs="digitized", units="mm")
    surface_anon, landmarks_anon = anonymize_scan(surface, landmarks)
 
-   # For a textured .obj this writes scan_anon.obj + .mtl + a sanitized .jpg
-   # whose face-region pixels are blacked out.
+   # For a textured .obj this writes scan_anon.obj (in mm) + .mtl + a sanitized
+   # .jpg whose face-region pixels are blacked out.
    save_anonymized_scan(surface_anon, "scan_anon.obj")
 
 Examples
