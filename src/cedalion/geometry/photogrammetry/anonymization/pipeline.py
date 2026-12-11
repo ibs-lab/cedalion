@@ -101,7 +101,8 @@ def anonymize_scan(
         CRSMismatchError: If surface and landmarks are in different CRSs.
         NotImplementedError: If the surface is not in mm, because the radii and
             the cap-detection parameters are mm values.
-        RuntimeError: If fewer than ``min_remaining_frac`` of the vertices
+        RuntimeError: If the mask selects no vertex, so nothing would be
+            deleted, or if fewer than ``min_remaining_frac`` of the vertices
             survive the masking.
     """
     if return_frame not in ("digitized", "ctf"):
@@ -157,6 +158,13 @@ def anonymize_scan(
         ear_delete_radius=ear_delete_radius_mm,
         landmark_keep_radius=landmark_keep_radius_mm,
     )
+    if not mask.any():
+        raise RuntimeError(
+            "The anonymization mask selects no vertex, so nothing would be "
+            "deleted and the face would stay in the scan. Likely cause: the "
+            "radii are in mm but the coordinates of the scan aren't, e.g. a scan "
+            "in m read with the mm default."
+        )
 
     surface_anon = delete_masked_vertices(surface_h, mask)
 

@@ -50,7 +50,10 @@ can re-run or inspect a single stage without reimplementing the chain.
 
 A post-condition guards against pathological inputs: if masking removes more
 than a configurable fraction of the mesh, :func:`anonymize_scan` raises a
-``RuntimeError`` rather than handing back a near-empty surface.
+``RuntimeError`` rather than handing back a near-empty surface. It raises a
+``RuntimeError`` too when the mask selects no vertex, so that a scan doesn't come
+back unchanged. This happens when the coordinates of the scan aren't in mm, e.g. a
+scan in m read with the mm default.
 
 Input and output stay in the scanner coordinate system that
 :func:`cedalion.io.read_einstar_obj` produces (``crs="digitized"``); the CTF

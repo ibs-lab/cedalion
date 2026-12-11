@@ -768,6 +768,18 @@ def test_anonymize_scan_raises_on_swapped_nz_iz(
         anonymize_scan(head_like_surface, swapped)
 
 
+def test_anonymize_scan_raises_when_mask_is_empty(
+    head_like_surface, axis_normalized_landmarks
+):
+    """A head in m labeled mm lies inside the 8 mm carve-outs, so nothing is masked."""
+    mesh = head_like_surface.mesh.copy()
+    mesh.apply_scale(1e-3)
+    surface = cdc.TrimeshSurface(mesh, crs="digitized", units=cedalion.units.mm)
+    landmarks = axis_normalized_landmarks * 1e-3
+    with pytest.raises(RuntimeError, match="mask selects no vertex"):
+        anonymize_scan(surface, landmarks)
+
+
 def test_delete_masked_vertices_keeps_uv_in_lockstep(textured_head_surface):
     """Each surviving face keeps the positions and UVs of its input face."""
     vertices = np.asarray(textured_head_surface.mesh.vertices)
