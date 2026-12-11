@@ -610,12 +610,12 @@ def test_save_raises_on_bad_extension(simple_sphere_surface, tmp_path):
         save_anonymized_scan(simple_sphere_surface, out)
 
 
-def test_save_geometry_only(simple_sphere_surface, tmp_path):
-    """strip_texture=True writes an OBJ file without MTL or JPG."""
+def test_save_geometry_only(textured_head_surface, tmp_path):
+    """strip_texture=True writes only the OBJ file of a textured mesh, no MTL or JPG."""
     out = str(tmp_path / "anon.obj")
-    written = save_anonymized_scan(simple_sphere_surface, out, strip_texture=True)
-    assert os.path.exists(out)
-    assert any(p.endswith(".obj") for p in written)
+    written = save_anonymized_scan(textured_head_surface, out, strip_texture=True)
+    assert written == [out]
+    assert sorted(os.listdir(tmp_path)) == ["anon.obj"]
 
 
 def test_anonymize_scan_on_textureless_surface(
