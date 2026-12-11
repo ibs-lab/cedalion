@@ -33,7 +33,11 @@ can re-run or inspect a single stage without reimplementing the chain.
 2. :func:`align_to_ctf` maps the mesh and landmarks into the CTF coordinate
    system (+X anterior, +Y left, +Z up, origin at the LPA-RPA midpoint).
    Degenerate landmarks (LPA equal to RPA, or Nz on the LPA-RPA line) raise a
-   ``ValueError`` instead of producing a silent NaN transform.
+   ``ValueError`` instead of producing a silent NaN transform. Mirrored
+   landmarks raise a ``ValueError`` too, which happens when Nz and Iz are
+   swapped, LPA and RPA are swapped, or the scan is mirrored. With Nz and Iz
+   swapped the mask would cut the back of the head and keep the face, and with
+   LPA and RPA swapped the co-registration would mirror the head.
 3. :func:`detect_cap_boundary` finds the Z height where the EEG cap front edge
    sits so the mask can be clamped below it, with a failsafe for flush caps.
    Tune it through :class:`CapDetectionParams`.

@@ -408,6 +408,34 @@ def test_align_raises_on_nz_on_ear_axis(simple_sphere_surface):
         align_to_ctf(simple_sphere_surface, lm)
 
 
+def _swapped(landmarks, label_a, label_b):
+    """Landmarks with the labels label_a and label_b exchanged."""
+    swap = {label_a: label_b, label_b: label_a}
+    return landmarks.assign_coords(
+        label=[swap.get(lbl, lbl) for lbl in landmarks.label.values]
+    )
+
+
+def test_align_to_ctf_maps_landmarks_onto_ctf_axes(
+    simple_sphere_surface, axis_normalized_landmarks
+):
+    """Nz, Iz, Cz, LPA and RPA land on +X, -X, +Z, +Y and -Y at their distances."""
+    _, aligned_lm, _ = align_to_ctf(simple_sphere_surface, axis_normalized_landmarks)
+    expected = np.array([
+        [90, 0, 0], [-90, 0, 0], [0, 0, 120], [0, 100, 0], [0, -100, 0]
+    ], dtype=float)
+    assert_allclose(aligned_lm.pint.dequantify().values, expected, atol=1e-9)
+
+
+@pytest.mark.parametrize("swap", [("Nz", "Iz"), ("LPA", "RPA")])
+def test_align_to_ctf_raises_on_mirrored_landmarks(
+    simple_sphere_surface, axis_normalized_landmarks, swap
+):
+    """Swapping Nz and Iz or LPA and RPA gives a left-handed frame and raises."""
+    with pytest.raises(ValueError, match="Nz and Iz are swapped, LPA and RPA"):
+        align_to_ctf(simple_sphere_surface, _swapped(axis_normalized_landmarks, *swap))
+
+
 def test_cap_boundary_in_sane_range():
     """cap_z stays inside the documented [Nz[2], Nz[2] + ceiling] window."""
     sphere = trimesh.creation.icosphere(subdivisions=4, radius=100)
@@ -729,6 +757,15 @@ def test_anonymize_scan_raises_on_landmarks_of_another_scan(
     other = axis_normalized_landmarks.points.apply_transform(next(_rigid_motions()))
     with pytest.raises(ValueError, match="don't lie on this scan"):
         anonymize_scan(head_like_surface, other)
+
+
+def test_anonymize_scan_raises_on_swapped_nz_iz(
+    head_like_surface, axis_normalized_landmarks
+):
+    """Nz and Iz swapped would cut the back of the head and keep the face."""
+    swapped = _swapped(axis_normalized_landmarks, "Nz", "Iz")
+    with pytest.raises(ValueError, match="Nz and Iz are swapped, LPA and RPA"):
+        anonymize_scan(head_like_surface, swapped)
 
 
 def test_delete_masked_vertices_keeps_uv_in_lockstep(textured_head_surface):

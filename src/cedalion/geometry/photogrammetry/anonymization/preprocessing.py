@@ -132,7 +132,10 @@ def align_to_ctf(
         ValueError: If any of the required landmarks (Nz, Iz, Cz, LPA, RPA)
             are missing, or if the landmarks are degenerate (LPA==RPA, or
             Nz on the LPA-RPA axis) so an orthonormal CTF basis cannot be
-            constructed.
+            constructed, or if they are mirrored: Cz lies below the plane
+            through Nz, LPA and RPA in the right-handed frame with X toward Nz
+            and Y toward LPA. This happens when Nz and Iz are swapped, LPA and
+            RPA are swapped, or the scan is mirrored.
     """
     missing = set(_REQUIRED_LABELS) - set(landmarks["label"].values.tolist())
     if missing:
@@ -164,11 +167,13 @@ def align_to_ctf(
         )
     x_ax = nz_dir / nz_norm
 
+    if np.dot(np.cross(Lpa - Rpa, Cz - origin), Nz - origin) <= 0:
+        raise ValueError(
+            "Mirrored landmarks: LPA - RPA, Cz and Nz form a left-handed system. "
+            "Nz and Iz are swapped, LPA and RPA are swapped, or the scan is "
+            "mirrored."
+        )
     z_ax = np.cross(x_ax, y_ax)
-
-    if np.dot(Cz - origin, z_ax) < 0:
-        z_ax = -z_ax
-    y_ax = np.cross(z_ax, x_ax)
 
     R = np.vstack([x_ax, y_ax, z_ax])
     M = np.eye(4)
