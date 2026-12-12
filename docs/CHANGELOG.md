@@ -27,6 +27,7 @@
 - Surfaces of non-watertight segmentations (e.g. heads with a cut-off neck) had inward normals, which made the forward model launch photons out of the head, by [Alexander von Lühmann](https://github.com/avolu) and [Nils Harmening](https://github.com/harmening). ([#212](https://github.com/ibs-lab/cedalion/pull/212))
 - `read_segmentation_masks` now raises an error for masks with differing affines, and `apply_transform` no longer corrupts the `units` attribute of dequantified points, by [Alexander von Lühmann](https://github.com/avolu) and [Nils Harmening](https://github.com/harmening). ([#215](https://github.com/ibs-lab/cedalion/pull/215))
 - `TwoSurfaceHeadModel` landmarks no longer lose their units on a save/load round-trip, by [Nils Harmening](https://github.com/harmening). ([#229](https://github.com/ibs-lab/cedalion/pull/229))
+- Fixed `cedalion.sim.synthetic_artifact.add_artifacts` raising an `AttributeError` with `mode="manual"`, by [Elsa-Henriette Harms](https://github.com/elsahh). ([#190](https://github.com/ibs-lab/cedalion/pull/190))
 
 
 ## Version 26.8.0-rc1 
