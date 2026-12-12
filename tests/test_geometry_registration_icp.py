@@ -149,3 +149,68 @@ def test_spring_icp_relaxes_springs_to_rest_length(probe_radius, stretch):
 
     assert result.converged
     assert np.abs(result.spring_errors.values).max() < 0.5
+
+
+def test_spring_icp_converts_convergence_tol_to_scalp_units():
+    """A tolerance in meters stops after as many iterations as the same one in mm."""
+    scalp = _sphere_scalp(subdivisions=4)
+    geo3d, landmarks, channels, _ = _grid_probe(RADIUS + 5.0, None)
+
+    results = [
+        reg.register_optodes_spring_icp(
+            scalp,
+            geo3d,
+            channels,
+            landmarks,
+            convergence_tol=tol,
+            initial_align_mode="trans_rot",
+        )[1]
+        for tol in [0.05 * cedalion.units.mm, 5e-5 * cedalion.units.m]
+    ]
+
+    assert results[0].converged
+    assert results[0].n_iterations == results[1].n_iterations
+
+
+@pytest.mark.parametrize(
+    ("convergence_tol", "error"),
+    [(0.01, TypeError), (0.01 * cedalion.units.Unit("1"), ValueError)],
+    ids=["float", "dimensionless_for_mm_scalp"],
+)
+def test_spring_icp_rejects_invalid_convergence_tol(convergence_tol, error):
+    scalp = _sphere_scalp(subdivisions=2)
+    geo3d, landmarks, channels, _ = _grid_probe(RADIUS, None)
+
+    with pytest.raises(error):
+        reg.register_optodes_spring_icp(
+            scalp, geo3d, channels, landmarks, convergence_tol=convergence_tol
+        )
+
+
+def test_align_and_relax_to_scalp_converts_convergence_tol_to_voxels(monkeypatch):
+    """For a scalp in voxel space the tolerance is divided by the largest voxel edge."""
+    import xarray as xr
+
+    import cedalion.dot.head_model as hm
+
+    captured = {}
+
+    def fake_register(*args, convergence_tol, **kwargs):
+        captured["convergence_tol"] = convergence_tol
+
+    monkeypatch.setattr(hm, "register_optodes_spring_icp", fake_register)
+
+    sphere = trimesh.creation.icosphere(subdivisions=1, radius=45.0)
+    scalp = cdc.TrimeshSurface(sphere, crs="ijk", units=cedalion.units.Unit("1"))
+    t_ijk2ras = xr.DataArray(
+        np.diag([2.0, 2.0, 3.0, 1.0]), dims=["ras", "ijk"]
+    ).pint.quantify("mm")
+    head = hm.TwoSurfaceHeadModel(
+        None, None, scalp, None, t_ijk2ras, None, None, None
+    )
+
+    head.align_and_relax_to_scalp(None, [], convergence_tol=0.03 * cedalion.units.mm)
+
+    tol = captured["convergence_tol"]
+    assert tol.dimensionless
+    assert tol.magnitude == pytest.approx(0.01)

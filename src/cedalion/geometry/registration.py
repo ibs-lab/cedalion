@@ -8,6 +8,7 @@ from scipy.spatial import KDTree
 import xarray as xr
 import warnings
 import pandas as pd
+import pint
 
 import cedalion
 import cedalion.dataclasses as cdc
@@ -854,7 +855,7 @@ def register_optodes_spring_icp(
     k_spring: float = 1.0,
     k_anchor: float = 10.0,
     step_size: float = 0.1,
-    convergence_tol: float = 0.01,
+    convergence_tol: cdt.QLength = 0.01 * cedalion.units.mm,
     initial_align_mode: str  = "general",
 ) -> tuple[cdt.LabeledPoints, SpringICPResult]:
     """Register optode coordinates onto a scalp mesh via spring relaxation and ICP.
@@ -896,9 +897,10 @@ def register_optodes_spring_icp(
             per iteration.  Reduce if the relaxation is unstable.
         convergence_tol: Stop early when the maximum displacement of an optode
             within one iteration (force step plus projection onto the surface)
-            is below this value (in scalp units). The displacement scales with
-            ``step_size``, so a smaller ``step_size`` stops farther from the
-            equilibrium.
+            is below this length. It is converted to the units of ``scalp``; for
+            a dimensionless scalp in voxel space it must be dimensionless, too.
+            The displacement scales with ``step_size``, so a smaller
+            ``step_size`` stops farther from the equilibrium.
         initial_align_mode: Phase-1 transform type.  One of
             ``"trans_rot_isoscale"`` (7 DOF, default), ``"trans_rot"``
             (6 DOF), ``"general"`` (12 DOF full affine), or ``"identity"`` (only
@@ -911,13 +913,29 @@ def register_optodes_spring_icp(
     Raises:
         CRSMismatchError: If ``landmarks_scalp`` is not in the same CRS as
             ``scalp``.
-        ValueError: If ``initial_align_mode`` is not recognised, or if a
-            channel label is absent from ``optodes``.
+        TypeError: If ``convergence_tol`` is not a quantity.
+        ValueError: If ``initial_align_mode`` is not recognised, if a
+            channel label is absent from ``optodes``, or if ``convergence_tol``
+            cannot be converted to the units of ``scalp``.
     """
     if landmarks_scalp.points.crs != scalp.crs:
         raise CRSMismatchError.unexpected_crs(
             expected_crs=scalp.crs, found_crs=landmarks_scalp.points.crs
         )
+
+    if not isinstance(convergence_tol, cedalion.Quantity):
+        raise TypeError(
+            "convergence_tol must be a quantity, e.g. 0.01 * cedalion.units.mm, "
+            f"not {type(convergence_tol).__name__}."
+        )
+    try:
+        tol = float(convergence_tol.to(scalp.units).magnitude)
+    except pint.DimensionalityError as e:
+        raise ValueError(
+            f"convergence_tol {convergence_tol} cannot be converted to the scalp "
+            f"units '{scalp.units}'. For a dimensionless scalp in voxel space, "
+            "provide the tolerance as a dimensionless quantity in voxels."
+        ) from e
 
 
     if isinstance(channels, pd.DataFrame):
@@ -1062,7 +1080,7 @@ def register_optodes_spring_icp(
         )
         pos_np = proj_pts
 
-        if max_displacement < convergence_tol:
+        if max_displacement < tol:
             n_iter_actual = i_iter + 1
             converged = True
             break
