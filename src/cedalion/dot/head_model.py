@@ -676,7 +676,7 @@ class TwoSurfaceHeadModel:
         k_spring: float = 1.0,
         k_anchor: float = 10.0,
         step_size: float = 0.1,
-        convergence_tol: float = 0.01,
+        convergence_tol: cdt.QLength = 0.01 * cedalion.units.mm,
         initial_align_mode: str = "general",
     ) -> tuple[cdt.LabeledPoints, "SpringICPResult"]:
         """Align and project optodes onto the scalp using spring-relaxation ICP.
@@ -723,8 +723,12 @@ class TwoSurfaceHeadModel:
             step_size: Fraction of the net force vector applied per
                 iteration.  Reduce if the relaxation is numerically unstable.
             convergence_tol: Early-stop threshold: halt when the maximum
-                surface-projection displacement across all optodes falls
-                below this value (in scalp units, typically mm).
+                displacement of an optode within one iteration (force step plus
+                projection onto the scalp) falls below this length. If the
+                scalp is in voxel space, the tolerance is converted to voxels
+                using the largest voxel edge length of ``t_ijk2ras``. The
+                displacement scales with ``step_size``, so a smaller
+                ``step_size`` stops farther from the equilibrium.
             initial_align_mode: Global alignment method applied before
                 relaxation.  One of ``"general"`` (12-DOF full affine),
                 ``"trans_rot_isoscale"`` (7-DOF), ``"trans_rot"`` (6-DOF),
@@ -747,6 +751,18 @@ class TwoSurfaceHeadModel:
             geometry-unaware alternative.
         """
         cite("Aasted2015")
+
+        if (
+            isinstance(convergence_tol, cedalion.Quantity)
+            and convergence_tol.check("[length]")
+            and self.scalp.units.dimensionless
+        ):
+            # scalp in voxel space: express the tolerance in voxels. Dividing by
+            # the largest voxel edge keeps the tolerance below the requested length
+            # along every axis.
+            t = self.t_ijk2ras.pint.to("mm").pint.dequantify().values
+            voxel_size = np.linalg.norm(t[:3, :3], axis=0).max() * cedalion.units.mm
+            convergence_tol = (convergence_tol / voxel_size).to("1")
 
         return register_optodes_spring_icp(
             self.scalp,
