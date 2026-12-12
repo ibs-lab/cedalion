@@ -48,9 +48,13 @@ class SpringICPResult:
 
     snap_displacement_per_iter: np.ndarray
     """Maximum surface-projection displacement (over all optodes) per iteration.
-    Shape ``(n_iterations,)``.  Convergence is judged by the maximum displacement
-    of an optode within one iteration (force step plus projection), not by this
-    value."""
+    Shape ``(n_iterations,)``.  Convergence is judged by
+    ``max_tangential_force_per_iter``, not by this value."""
+
+    max_tangential_force_per_iter: np.ndarray
+    """Largest tangential force (over all points) at the positions reached in each
+    iteration, after the projection onto the surface. Shape ``(n_iterations,)``.
+    The relaxation stops when this value falls below ``convergence_tol``."""
 
     n_iterations: int
     """Number of iterations actually performed."""
@@ -471,8 +475,21 @@ def register_icp(
     geo3d: cdt.LabeledPoints,
     niterations=1000,
     random_sample_fraction=0.5,
+    seed: int | np.random.Generator | None = None,
 ):
     """Iterative Closest Point algorithm for registration.
+
+    Fits translation, rotation and per-axis scaling that map ``geo3d`` onto
+    ``landmarks`` and ``surface``. Each iteration draws a random sample of the
+    points of ``geo3d`` that are not landmarks, maps them with the current
+    transform, and pairs each with its closest vertex of ``surface``. The
+    transform is then refitted to these pairs together with the landmarks that
+    ``geo3d`` and ``landmarks`` have in common. The first iteration starts from
+    the identity, so as long as the probe lies far from its final position, its
+    points are paired with the wrong vertices and only the landmarks pull the
+    fit toward the solution. ``geo3d`` must therefore start within the capture
+    range of the closest-vertex pairing or share enough landmarks with
+    ``landmarks`` to reach it.
 
     Args:
         surface (Surface): Surface mesh to which to register the points.
@@ -481,6 +498,9 @@ def register_icp(
         niterations (int): Number of iterations for the ICP algorithm (default 1000).
         random_sample_fraction (float): Fraction of points to use in each iteration
             (default 0.5).
+        seed: Seed or generator for the random samples, passed to
+            :func:`numpy.random.default_rng`. With ``None`` (default) every call
+            draws different samples.
 
     Returns:
         Tuple[np.ndarray, np.ndarray]: Tuple containing the losses and transformations
@@ -517,15 +537,17 @@ def register_icp(
         [i for i in np.arange(len(geo3d_mm)) if geo3d_mm.label[i] not in common_labels]
     )
     sample_size = int(random_sample_fraction * len(geo3d_mm))
+    rng = np.random.default_rng(seed)
 
     # lm_target = landmarks_mm.loc[common_labels].values
 
     for i_iter in range(niterations):
-        indices = np.random.choice(geo3d_indices, sample_size)
+        indices = rng.choice(geo3d_indices, sample_size)
         coords_vertex_candidates = geo3d_mm[indices].values
 
+        M = trafo(current_params)
         _, idx_closest_vertices_on_mesh = kdtree_vertices.query(
-            coords_vertex_candidates[:, :3]
+            coords_vertex_candidates[:, :3] @ M[:3, :3].T + M[:3, 3]
         )
         coords_closest_vertices_on_mesh = vertices_mm[
             idx_closest_vertices_on_mesh
@@ -855,7 +877,7 @@ def register_optodes_spring_icp(
     k_spring: float = 1.0,
     k_anchor: float = 10.0,
     step_size: float = 0.1,
-    convergence_tol: cdt.QLength = 0.01 * cedalion.units.mm,
+    convergence_tol: cdt.QLength = 0.1 * cedalion.units.mm,
     initial_align_mode: str  = "general",
 ) -> tuple[cdt.LabeledPoints, SpringICPResult]:
     """Register optode coordinates onto a scalp mesh via spring relaxation and ICP.
@@ -895,12 +917,14 @@ def register_optodes_spring_icp(
             ``k_spring`` to enforce anatomical constraints strongly.
         step_size: Fraction of the net force vector added to each position
             per iteration.  Reduce if the relaxation is unstable.
-        convergence_tol: Stop early when the maximum displacement of an optode
-            within one iteration (force step plus projection onto the surface)
-            is below this length. It is converted to the units of ``scalp``; for
-            a dimensionless scalp in voxel space it must be dimensionless, too.
-            The displacement scales with ``step_size``, so a smaller
-            ``step_size`` stops farther from the equilibrium.
+        convergence_tol: Stop early when the largest tangential force over all
+            points, evaluated at the positions projected onto the surface, is
+            below this value. A step moves each point by ``step_size`` times its
+            force, so the force has the units of ``scalp`` and the tolerance is a
+            length. It is converted to the units of ``scalp``; for a
+            dimensionless scalp in voxel space it must be dimensionless, too.
+            The force does not depend on ``step_size``, so neither does the
+            distance of the stopping point from the equilibrium.
         initial_align_mode: Phase-1 transform type.  One of
             ``"trans_rot_isoscale"`` (7 DOF, default), ``"trans_rot"``
             (6 DOF), ``"general"`` (12 DOF full affine), or ``"identity"`` (only
@@ -1035,19 +1059,15 @@ def register_optodes_spring_icp(
 
     # --- Phase 2: spring-relaxation ICP ----------------------------------------
 
-    snap_displacement_per_iter: list[float] = []
-    n_iter_actual = n_iter
-    converged = False
-
-    for i_iter in range(n_iter):
-        forces = np.zeros_like(pos_np)
+    def tangential_forces(pos):
+        forces = np.zeros_like(pos)
 
         # Hooke's-law spring forces between channel-forming pairs,
         # normalised by each optode's channel count so that sources and
         # detectors with different numbers of connections experience the
         # same total spring weight.
         for i_src, i_det, L0 in channel_pairs:
-            delta = pos_np[i_det] - pos_np[i_src]
+            delta = pos[i_det] - pos[i_src]
             d = np.linalg.norm(delta)
             if d > 1e-10:
                 spring_force = k_spring * (d - L0) * (delta / d)
@@ -1056,31 +1076,37 @@ def register_optodes_spring_icp(
 
         # Anchor forces pulling landmarks to their scalp targets
         for i_lm, target in anchor_pairs:
-            forces[i_lm] += k_anchor * (target - pos_np[i_lm])
+            forces[i_lm] += k_anchor * (target - pos[i_lm])
 
         # Remove the surface-normal component of every force so that the ICP
         # projection step only has to correct numerical drift rather than
         # fight forces that would immediately be undone by snapping.
-        _, nearest_vi = scalp.kdtree.query(pos_np)
+        _, nearest_vi = scalp.kdtree.query(pos)
         normals = scalp.mesh.vertex_normals[nearest_vi]  # (N, 3)
         normal_component = np.sum(forces * normals, axis=1, keepdims=True)
-        forces -= normal_component * normals
+        return forces - normal_component * normals
 
-        pos_before_step = pos_np
+    snap_displacement_per_iter: list[float] = []
+    max_tangential_force_per_iter: list[float] = []
+    n_iter_actual = n_iter
+    converged = False
+
+    forces = tangential_forces(pos_np)
+    for i_iter in range(n_iter):
         pos_np = pos_np + step_size * forces
 
         # ICP step: project each optode onto the nearest point on the surface
         proj_pts, snap_dists, _ = _mesh_closest_point(scalp.mesh, pos_np)
         max_snap = float(np.max(snap_dists))
         snap_displacement_per_iter.append(max_snap)
-
-        # the forces are tangential, so the snap is only a small part of the movement
-        max_displacement = float(
-            np.max(np.linalg.norm(proj_pts - pos_before_step, axis=1))
-        )
         pos_np = proj_pts
 
-        if max_displacement < tol:
+        # the force at the projected positions drives the next step
+        forces = tangential_forces(pos_np)
+        max_force = float(np.max(np.linalg.norm(forces, axis=1)))
+        max_tangential_force_per_iter.append(max_force)
+
+        if max_force < tol:
             n_iter_actual = i_iter + 1
             converged = True
             break
@@ -1131,6 +1157,7 @@ def register_optodes_spring_icp(
         spring_errors=spring_errors,
         landmark_errors=landmark_errors,
         snap_displacement_per_iter=np.array(snap_displacement_per_iter),
+        max_tangential_force_per_iter=np.array(max_tangential_force_per_iter),
         n_iterations=n_iter_actual,
         converged=converged,
     )
