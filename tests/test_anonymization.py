@@ -408,6 +408,34 @@ def test_align_raises_on_nz_on_ear_axis(simple_sphere_surface):
         align_to_ctf(simple_sphere_surface, lm)
 
 
+def _swapped(landmarks, label_a, label_b):
+    """Landmarks with the labels label_a and label_b exchanged."""
+    swap = {label_a: label_b, label_b: label_a}
+    return landmarks.assign_coords(
+        label=[swap.get(lbl, lbl) for lbl in landmarks.label.values]
+    )
+
+
+def test_align_to_ctf_maps_landmarks_onto_ctf_axes(
+    simple_sphere_surface, axis_normalized_landmarks
+):
+    """Nz, Iz, Cz, LPA and RPA land on +X, -X, +Z, +Y and -Y at their distances."""
+    _, aligned_lm, _ = align_to_ctf(simple_sphere_surface, axis_normalized_landmarks)
+    expected = np.array([
+        [90, 0, 0], [-90, 0, 0], [0, 0, 120], [0, 100, 0], [0, -100, 0]
+    ], dtype=float)
+    assert_allclose(aligned_lm.pint.dequantify().values, expected, atol=1e-9)
+
+
+@pytest.mark.parametrize("swap", [("Nz", "Iz"), ("LPA", "RPA")])
+def test_align_to_ctf_raises_on_mirrored_landmarks(
+    simple_sphere_surface, axis_normalized_landmarks, swap
+):
+    """Swapping Nz and Iz or LPA and RPA gives a left-handed frame and raises."""
+    with pytest.raises(ValueError, match="Nz and Iz are swapped, LPA and RPA"):
+        align_to_ctf(simple_sphere_surface, _swapped(axis_normalized_landmarks, *swap))
+
+
 def test_cap_boundary_in_sane_range():
     """cap_z stays inside the documented [Nz[2], Nz[2] + ceiling] window."""
     sphere = trimesh.creation.icosphere(subdivisions=4, radius=100)
@@ -582,12 +610,12 @@ def test_save_raises_on_bad_extension(simple_sphere_surface, tmp_path):
         save_anonymized_scan(simple_sphere_surface, out)
 
 
-def test_save_geometry_only(simple_sphere_surface, tmp_path):
-    """strip_texture=True writes an OBJ file without MTL or JPG."""
+def test_save_geometry_only(textured_head_surface, tmp_path):
+    """strip_texture=True writes only the OBJ file of a textured mesh, no MTL or JPG."""
     out = str(tmp_path / "anon.obj")
-    written = save_anonymized_scan(simple_sphere_surface, out, strip_texture=True)
-    assert os.path.exists(out)
-    assert any(p.endswith(".obj") for p in written)
+    written = save_anonymized_scan(textured_head_surface, out, strip_texture=True)
+    assert written == [out]
+    assert sorted(os.listdir(tmp_path)) == ["anon.obj"]
 
 
 def test_anonymize_scan_on_textureless_surface(
@@ -731,6 +759,27 @@ def test_anonymize_scan_raises_on_landmarks_of_another_scan(
         anonymize_scan(head_like_surface, other)
 
 
+def test_anonymize_scan_raises_on_swapped_nz_iz(
+    head_like_surface, axis_normalized_landmarks
+):
+    """Nz and Iz swapped would cut the back of the head and keep the face."""
+    swapped = _swapped(axis_normalized_landmarks, "Nz", "Iz")
+    with pytest.raises(ValueError, match="Nz and Iz are swapped, LPA and RPA"):
+        anonymize_scan(head_like_surface, swapped)
+
+
+def test_anonymize_scan_raises_when_mask_is_empty(
+    head_like_surface, axis_normalized_landmarks
+):
+    """A head in m labeled mm lies inside the 8 mm carve-outs, so nothing is masked."""
+    mesh = head_like_surface.mesh.copy()
+    mesh.apply_scale(1e-3)
+    surface = cdc.TrimeshSurface(mesh, crs="digitized", units=cedalion.units.mm)
+    landmarks = axis_normalized_landmarks * 1e-3
+    with pytest.raises(RuntimeError, match="mask selects no vertex"):
+        anonymize_scan(surface, landmarks)
+
+
 def test_delete_masked_vertices_keeps_uv_in_lockstep(textured_head_surface):
     """Each surviving face keeps the positions and UVs of its input face."""
     vertices = np.asarray(textured_head_surface.mesh.vertices)
@@ -824,6 +873,17 @@ def test_anonymize_scan_return_frame_ctf(head_like_surface, axis_normalized_land
         head_like_surface, axis_normalized_landmarks, return_frame="ctf"
     )
     assert surface_anon.crs == "ctf"
+
+
+@pytest.mark.parametrize("return_frame", ["CTF", "scan"])
+def test_anonymize_scan_raises_on_unknown_return_frame(
+    head_like_surface, axis_normalized_landmarks, return_frame
+):
+    """A return_frame other than "digitized" or "ctf" is rejected."""
+    with pytest.raises(ValueError, match="return_frame must be"):
+        anonymize_scan(
+            head_like_surface, axis_normalized_landmarks, return_frame=return_frame
+        )
 
 
 def test_anonymize_scan_raises_on_missing_landmark(
