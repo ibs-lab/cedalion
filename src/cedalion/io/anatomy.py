@@ -287,6 +287,90 @@ def read_parcel_colors(parcel_colors_file : str | Path) -> dict[str, list]:
         return json.load(fin)
 
 
+# name prefix of the medial wall labels of the Schaefer atlas on fsaverage
+MEDIAL_WALL_PREFIX = "Background+FreeSurfer_Defined_Medial_Wall"
+
+
+def read_mriseg_parcels(parcels_json: str | Path, nvertices: int) -> pd.DataFrame:
+    """Parcel and hemisphere of every cortex vertex from an MRIsegmentation run.
+
+    ``parcels.json`` lists for each parcel the 0-based indices of its vertices in
+    ``mask_brain.obj``. MATLAB writes a parcel with a single vertex as a scalar.
+
+    Args:
+        parcels_json: ``parcels.json`` written by ``label_subject_and_write_json``.
+        nvertices: Number of vertices of ``mask_brain.obj``.
+
+    Returns:
+        DataFrame indexed by vertex with the columns ``parcel`` and ``hemisphere``
+        (``LH``/``RH``).
+
+    Raises:
+        ValueError: If a vertex is in no parcel or in more than one, or if a
+            vertex index is out of range.
+    """
+    with open(parcels_json) as fin:
+        entries = json.load(fin)
+    parcel = np.full(nvertices, None, dtype=object)
+    hemisphere = np.full(nvertices, None, dtype=object)
+    for entry in entries:
+        idx = np.atleast_1d(entry["Vertices"]).astype(int)
+        if idx.size and (idx.min() < 0 or idx.max() >= nvertices):
+            raise ValueError(
+                f"{parcels_json}: parcel {entry['Label']} has vertex indices outside "
+                f"0..{nvertices - 1}."
+            )
+        if np.any(parcel[idx] != None):  # noqa: E711
+            raise ValueError(
+                f"{parcels_json}: parcel {entry['Label']} shares vertices with "
+                "another parcel."
+            )
+        parcel[idx] = entry["Label"]
+        hemisphere[idx] = entry["Region"]
+    missing = np.flatnonzero(parcel == None)  # noqa: E711
+    if len(missing):
+        raise ValueError(f"{parcels_json}: {len(missing)} vertices are in no parcel.")
+    return pd.DataFrame(
+        {"parcel": parcel.astype(str), "hemisphere": hemisphere.astype(str)},
+        index=pd.RangeIndex(nvertices, name="vertex"),
+    )
+
+
+def read_atlas_labelmaps(labelmaps: list[str | Path]) -> dict[str, list[float]]:
+    """Names and colors (0..1) of the atlas labels, from labelmap JSON files.
+
+    Args:
+        labelmaps: The atlas files ``fsaverage6.{L,R}.<atlas>.labelmap.json``,
+            lists of entries with ``name`` and ``color``.
+
+    Returns:
+        Mapping of label name to its RGB color in 0..1, in file order.
+    """
+    colors = {}
+    for fname in labelmaps:
+        with open(fname) as fin:
+            for entry in json.load(fin):
+                colors[entry["name"]] = [float(c) for c in entry["color"]]
+    return colors
+
+
+def parcel_colors(atlas_colors: dict[str, list[float]]) -> dict[str, list[int]]:
+    """8-bit colors of the atlas parcels, without the medial wall.
+
+    Args:
+        atlas_colors: Output of :func:`read_atlas_labelmaps`.
+
+    Returns:
+        Mapping of parcel name to ``[r, g, b]`` in 0..255, the format of the
+        shipped ``parcel_colors.json``.
+    """
+    return {
+        name: [int(round(255 * c)) for c in color]
+        for name, color in atlas_colors.items()
+        if not name.startswith(MEDIAL_WALL_PREFIX)
+    }
+
+
 def trimesh_from_freesurfer(
     lh: str | Path,
     rh: str | Path,

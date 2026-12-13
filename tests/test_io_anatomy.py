@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 
@@ -6,7 +7,12 @@ import numpy as np
 import pytest
 
 import cedalion.dataclasses as cdc
-from cedalion.io.anatomy import read_segmentation_masks
+from cedalion.io.anatomy import (
+    parcel_colors,
+    read_atlas_labelmaps,
+    read_mriseg_parcels,
+    read_segmentation_masks,
+)
 
 
 def test_read_segmentation_masks_rejects_mismatching_affines():
@@ -59,3 +65,49 @@ def test_points_apply_transform_keeps_unit_attribute():
     del without_units.attrs["units"]
     transformed = without_units.points.apply_transform(np.eye(4))
     assert "units" not in transformed.attrs
+
+
+def test_read_mriseg_parcels(tmp_path):
+    fname = tmp_path / "parcels.json"
+    fname.write_text(json.dumps([
+        {"Vertices": [0, 2], "Label": "a", "Region": "LH"},
+        {"Vertices": 1, "Label": "b", "Region": "RH"},
+    ]))
+    table = read_mriseg_parcels(fname, 3)
+    assert table.parcel.tolist() == ["a", "b", "a"]
+    assert table.hemisphere.tolist() == ["LH", "RH", "LH"]
+
+    with pytest.raises(ValueError, match="in no parcel"):
+        read_mriseg_parcels(fname, 4)
+    with pytest.raises(ValueError, match="outside"):
+        read_mriseg_parcels(fname, 2)
+    fname.write_text(json.dumps([
+        {"Vertices": [0, 1], "Label": "a", "Region": "LH"},
+        {"Vertices": [1, 2], "Label": "b", "Region": "LH"},
+    ]))
+    with pytest.raises(ValueError, match="shares vertices"):
+        read_mriseg_parcels(fname, 3)
+
+
+def test_parcel_colors_from_labelmaps(tmp_path):
+    medial_lh = "Background+FreeSurfer_Defined_Medial_Wall_LH"
+    medial_rh = "Background+FreeSurfer_Defined_Medial_Wall_RH"
+    label_colors = {
+        "L": {medial_lh: [0.0, 0.0, 0.0], "A_1_LH": [0.2, 0.4, 0.6],
+              "A_2_LH": [1.0, 0.5, 0.0]},
+        "R": {medial_rh: [0.0, 0.0, 0.0], "A_1_RH": [0.1, 0.9, 0.3],
+              "A_2_RH": [0.5, 0.5, 0.5], "A_3_RH": [0.0, 1.0, 1.0]},
+    }
+    for hemi, colors in label_colors.items():
+        entries = [{"name": n, "color": c, "key": i}
+                   for i, (n, c) in enumerate(colors.items())]
+        (tmp_path / f"labelmap_{hemi}.json").write_text(json.dumps(entries))
+
+    colors = read_atlas_labelmaps([tmp_path / "labelmap_L.json",
+                                   tmp_path / "labelmap_R.json"])
+    assert len(colors) == 7
+    result = parcel_colors(colors)
+    assert medial_lh not in result and medial_rh not in result
+    assert result["A_1_LH"] == [51, 102, 153]
+    assert result["A_2_LH"] == [255, 128, 0]
+    assert result["A_2_RH"] == [128, 128, 128]

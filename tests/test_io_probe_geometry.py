@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -6,6 +8,7 @@ import xarray as xr
 import cedalion
 import cedalion.dataclasses as cdc
 from cedalion.io import export_to_tsv, load_tsv
+from cedalion.io.probe_geometry import read_fiducials
 from cedalion.testing import temporary_filename
 
 
@@ -121,3 +124,22 @@ def test_load_tsv_missing_columns():
 
         with pytest.raises(ValueError, match="Missing Z in tsv file"):
             load_tsv(tsv_path)
+
+
+def _write_markups(path, points, system="RAS"):
+    control = [{"id": i, "label": lb, "position": list(map(float, p)),
+                "orientation": [1.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0]}
+               for i, (lb, p) in enumerate(points.items())]
+    path.write_text(json.dumps({"markups": [{
+        "type": "Fiducial", "coordinateSystem": system, "coordinateUnits": "mm",
+        "controlPoints": control}]}))
+
+
+def test_read_fiducials_converts_lps(tmp_path):
+    _write_markups(tmp_path / "lps.mrk.json", {"Nz": [1, 2, 3]}, system="LPS")
+    points, system = read_fiducials(tmp_path / "lps.mrk.json")
+    np.testing.assert_allclose(points.pint.dequantify().values, [[-1, -2, 3]])
+    assert system == "ras"
+    _write_markups(tmp_path / "x.mrk.json", {"Nz": [1, 2, 3]}, system="tkr")
+    with pytest.raises(ValueError, match="coordinateSystem"):
+        read_fiducials(tmp_path / "x.mrk.json")
