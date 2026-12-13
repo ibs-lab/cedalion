@@ -35,6 +35,7 @@ dependencies:
   - strenum=0.4
   - xarray=2025.6
   - trimesh=4.6
+  - rtree=1.4
   - pyvista=0.45
   - trame=3.10
   - trame-vtk=2.8
