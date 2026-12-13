@@ -68,7 +68,7 @@ class HeadModelFiles:
     model is constructed (see ``TwoSurfaceHeadModel.from_manifest``).
 
     Attributes:
-        basedir: Folder containing the head model files.
+        basedir: Absolute path of the folder containing the manifest.
         mask_files: Mapping of segmentation types to NIfTI mask files.
         name: Name of the head model.
         landmarks_ras_file: Landmarks in RAS space (Slicer ``.mrk.json``).
@@ -108,7 +108,8 @@ class HeadModelFiles:
             fname: Path to a ``headmodel_manifest.json``.
 
         Returns:
-            The head model files with ``basedir`` set to the manifest's folder.
+            The head model files with ``basedir`` set to the absolute path of the
+            manifest's folder.
         """
         fname = Path(fname)
         with fname.open("r") as fin:
@@ -120,7 +121,7 @@ class HeadModelFiles:
                 f"{fname}: unsupported manifest format_version {format_version!r}."
             )
 
-        return cls(basedir=fname.parent, **manifest)
+        return cls(basedir=fname.parent.absolute(), **manifest)
 
     def path(self, attr: str) -> Path | None:
         """Return the full path of a file entry or None if it is not set."""
