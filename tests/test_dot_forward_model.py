@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import tempfile
 
 import numpy as np
@@ -169,6 +170,35 @@ def test_TwoSurfaceHeadModel_from_manifest(tmp_path):
     fname.write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="format_version"):
         fw.TwoSurfaceHeadModel.from_manifest(fname)
+
+
+def test_TwoSurfaceHeadModel_from_manifest_relative_path(tmp_path, monkeypatch):
+    """A relative manifest path yields the same landmarks as an absolute one."""
+    (
+        SEG_DATADIR,
+        mask_files,
+        landmarks_file,
+    ) = cedalion.data.get_colin27_segmentation(downsampled=True)
+
+    folder = tmp_path / "headmodel"
+    folder.mkdir()
+    for name in [*mask_files.values(), landmarks_file]:
+        shutil.copyfile(os.path.join(SEG_DATADIR, name), folder / name)
+    manifest = {
+        "format_version": 1,
+        "mask_files": mask_files,
+        "landmarks_ras_file": landmarks_file,
+    }
+    (folder / "headmodel_manifest.json").write_text(json.dumps(manifest))
+
+    head_abs = fw.TwoSurfaceHeadModel.from_manifest(
+        folder / "headmodel_manifest.json"
+    )
+    monkeypatch.chdir(tmp_path)
+    head_rel = fw.TwoSurfaceHeadModel.from_manifest("headmodel/headmodel_manifest.json")
+
+    assert head_abs.landmarks.sizes["label"] > 0
+    xr.testing.assert_identical(head_rel.landmarks, head_abs.landmarks)
 
 
 @skip_if_nirfaster_unavailable
