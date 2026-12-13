@@ -1,0 +1,55 @@
+# Settings of the head model workflow (Snakefile). Override any key on the
+# command line, e.g. --config results_dir=/data/headmodels input_dir=/data/raw
+
+# Sample sheet (YAML, see samples.yaml; relative to workflows/headmodel) and
+# where relative image paths start (relative to the working directory).
+samples: config/samples.yaml
+input_dir: .
+
+# Per sample: <results_dir>/<sample>/ holds the MATLAB outputs,
+# <results_dir>/<sample>/headmodel/ the head model folder, .../qc/ the checks.
+results_dir: results
+
+container:
+  # docker | apptainer | none (mriseg on the PATH of the host)
+  engine: docker
+  image: ghcr.io/harmening/mrisegmentation:v1.2
+  apptainer_image: docker://ghcr.io/harmening/mrisegmentation:v1.2
+  # docker only: host (run as the calling user, so output files are yours),
+  # root, or "uid:gid"
+  user: host
+  # appended to docker run / apptainer exec
+  extra_args: ""
+
+# Tissue probability map of SPM's segmentation: eTPM (pipeline default), TPM
+# (SPM12's own) or a path to a 6-class map. Per sample: key tpm.
+spm_tpm: eTPM
+
+# Vertex counts of the scalp surface mesh and of the CAT12 cortex surface
+# (mask_brain.obj, about half per hemisphere); maximal tetrahedron volume of the
+# volume mesh.
+num_vertices: 15000
+cortex_vertices: 25000
+maxvoxelvolume: 2
+volume_meshes: true
+
+# Inflated cortex (spm_mesh_inflate per hemisphere) for the manifest.
+inflate: true
+
+# ATRA (prepare: atra) is in no image; give the folder of an ATRA installation.
+atra_home: null
+
+# Defaults of the per-sample keys mni_from and ras_crs (see samples.yaml);
+# ras_crs null keeps the name cedalion derives from the NIfTI header.
+mni_from: deformation
+ras_crs: null
+
+# Samples without a fiducials file: these MNI152 fiducials are mapped into the
+# image with SPM's y_ deformation.
+fiducials_mni152: resources/fiducials/icbm152.mrk.json
+# A fiducial farther than this from the scalp stops the landmarks rule.
+max_snap_mm: 20
+
+resources:
+  threads: 1
+  mem_mb: 16000

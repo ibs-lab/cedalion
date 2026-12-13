@@ -1,0 +1,8 @@
+# Host scripts of the segmentation target (stage, prepare, inflate split/join).
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - numpy
+  - nibabel

@@ -1,0 +1,44 @@
+"""Head models for cedalion from a T1 (and optional T2) MRI.
+
+Runs the cedalion path of MRIsegmentation (``start_segmentation_cedalion.m``) one
+MATLAB statement per rule in the license-free image, then assembles a head model
+folder with ``headmodel_manifest.json`` for
+``cedalion.dot.TwoSurfaceHeadModel.from_manifest``.
+
+    snakemake -n -p                       # dry run, prints the commands
+    snakemake --cores 1 segmentation      # image rules only, no cedalion needed
+    snakemake --cores 1                   # everything (rule all)
+
+Settings: config/config.yaml; samples: config/samples.yaml (see README.md).
+"""
+
+import os
+
+from snakemake.utils import min_version
+
+min_version("8.0")
+
+
+configfile: os.path.join(workflow.basedir, "..", "config", "config.yaml")
+
+
+include: "rules/common.smk"
+
+
+localrules:
+    all,
+    segmentation,
+
+
+rule all:
+    input:
+        [segmentation_targets(s) + headmodel_targets(s) for s in SAMPLES],
+
+
+rule segmentation:
+    input:
+        [segmentation_targets(s) for s in SAMPLES],
+
+
+include: "rules/segmentation.smk"
+include: "rules/headmodel.smk"

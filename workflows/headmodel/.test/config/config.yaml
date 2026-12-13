@@ -1,0 +1,6 @@
+# Dry run of the workflow on a 4 x 4 x 4 zero image, from workflows/headmodel:
+#   snakemake -n --configfile .test/config/config.yaml
+# Keys not given here come from config/config.yaml.
+samples: .test/config/samples.yaml
+input_dir: .test/data
+results_dir: .test/results

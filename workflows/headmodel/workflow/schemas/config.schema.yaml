@@ -1,0 +1,92 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+description: Settings of the head model workflow (config/config.yaml).
+$defs:
+  switch:
+    description: >-
+      true or false; --config passes key=false as the string "false"
+    anyOf:
+      - type: boolean
+      - type: integer
+        enum: [0, 1]
+      - type: string
+        pattern: "^(?i:true|false|yes|no|1|0)$"
+  path_or_null:
+    type: [string, "null"]
+type: object
+properties:
+  samples:
+    type: string
+  input_dir:
+    type: string
+  results_dir:
+    type: string
+  container:
+    type: object
+    properties:
+      engine:
+        enum: [docker, apptainer, none]
+      image:
+        type: string
+      apptainer_image:
+        type: string
+      user:
+        description: host, root or "uid:gid"
+        type: [string, integer]
+      extra_args:
+        type: string
+    required: [engine, image, apptainer_image]
+    additionalProperties: false
+  spm_tpm:
+    description: eTPM, TPM or a path to a 6-class map
+    type: string
+  num_vertices:
+    type: integer
+    minimum: 1
+  cortex_vertices:
+    type: integer
+    minimum: 1
+  maxvoxelvolume:
+    type: number
+    exclusiveMinimum: 0
+  volume_meshes:
+    $ref: "#/$defs/switch"
+  inflate:
+    $ref: "#/$defs/switch"
+  atra_home:
+    $ref: "#/$defs/path_or_null"
+  mni_from:
+    enum: [mni152, mni305, deformation]
+  ras_crs:
+    type: [string, "null"]
+  fiducials_mni152:
+    type: string
+  max_snap_mm:
+    type: number
+    exclusiveMinimum: 0
+  resources:
+    type: object
+    properties:
+      threads:
+        type: integer
+        minimum: 1
+      mem_mb:
+        type: integer
+        minimum: 1
+    required: [threads, mem_mb]
+    additionalProperties: false
+required:
+  - samples
+  - results_dir
+  - container
+  - spm_tpm
+  - num_vertices
+  - cortex_vertices
+  - maxvoxelvolume
+  - volume_meshes
+  - inflate
+  - mni_from
+  - ras_crs
+  - fiducials_mni152
+  - max_snap_mm
+  - resources
+additionalProperties: false
