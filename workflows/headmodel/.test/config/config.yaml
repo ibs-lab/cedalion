@@ -1,5 +1,8 @@
-# Dry run of the workflow on a 4 x 4 x 4 zero image, from workflows/headmodel:
+# For dry runs only. From workflows/headmodel:
 #   snakemake -n --configfile .test/config/config.yaml
+# The input is a 4 x 4 x 4 image of zeros. It lets the DAG resolve but is no
+# MRI scan: without -n, spm_segment fails at the input check of
+# MRIsegmentation. An end-to-end run needs a real T1 image.
 # Keys not given here come from config/config.yaml.
 samples: .test/config/samples.yaml
 input_dir: .test/data
