@@ -2,9 +2,11 @@
 # Imports nothing from cedalion: the segmentation target runs with Snakemake,
 # nibabel and a container engine only.
 
+import functools
 import os
 import re
 import shlex
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -119,6 +121,28 @@ wildcard_constraints:
 # ---------------------------------------------------------------------------
 # Container runner
 # ---------------------------------------------------------------------------
+@functools.cache
+def docker_is_rootless():
+    """Whether `docker` is rootless Podman or rootless Docker.
+
+    There, root in the container is the calling user on the host, and any
+    other uid in the container is an unprivileged subordinate uid that cannot
+    use the user's files (e.g. the 0700 temp folder of mriseg_shell).
+    """
+    queries = [
+        ["docker", "info", "--format", "{{.Host.Security.Rootless}}"],  # Podman
+        ["docker", "info", "--format", "{{json .SecurityOptions}}"],  # Docker
+    ]
+    for cmd in queries:
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if out.returncode == 0:
+            return out.stdout.strip() == "true" or "rootless" in out.stdout
+    return False
+
+
 def runner(binds=(), env=()):
     """Command prefix that runs a program inside the MRIsegmentation image.
 
@@ -136,7 +160,10 @@ def runner(binds=(), env=()):
         return "env " + " ".join(f"{k}={v}" for k, v in env)
     if engine == "docker":
         user = c.get("user", "host")
-        if user == "host":
+        if user == "host" and docker_is_rootless():
+            # container root is the calling user; files written are theirs
+            user_flag = ""
+        elif user == "host":
             # files written by MATLAB belong to the calling user
             user_flag = "--user $(id -u):$(id -g)"
             env.append(("HOME", '"$tmp"'))

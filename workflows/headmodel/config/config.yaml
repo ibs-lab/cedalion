@@ -15,8 +15,9 @@ container:
   engine: docker
   image: ghcr.io/harmening/mrisegmentation:v1.2
   apptainer_image: docker://ghcr.io/harmening/mrisegmentation:v1.2
-  # docker only: host (run as the calling user, so output files are yours),
-  # root, or "uid:gid"
+  # docker only: host (run as the calling user, so output files are yours;
+  # with rootless Podman or Docker that is root in the container), root, or
+  # "uid:gid"
   user: host
   # appended to docker run / apptainer exec
   extra_args: ""
