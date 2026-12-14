@@ -16,9 +16,10 @@
 #                          the MNI152 fiducials of config fiducials_mni152 are
 #                          mapped through SPM's y_
 
-# Marker rods of the ICBM-152 2020 templates: a bar at |x| = 86 to 96 mm above
-# each ear, from the helix (z = -18 mm) to above the vertex. The ear lies below
-# z = -18 mm at |x| >= 86 mm and is kept.
+# Marker rods of the ICBM-152 2020 templates: a bar at |x| = 86 to 94 mm and
+# y = -47 to -9 mm above each ear, from the helix (z = -18 mm) up to z = 92 mm.
+# The boxes add a margin; at |x| = 86 to 87 mm they reach into the scalp between
+# z = -18 and 16 mm. The ear below z = -18 mm is kept.
 icbm152_rods: &icbm152_rods
   - {x: [-96, -86], y: [-70, 5], z: [-18, 110]}
   - {x: [86, 96], y: [-70, 5], z: [-18, 110]}

@@ -34,6 +34,9 @@ snakemake --cores 1 segmentation
 snakemake --cores 1
 ```
 
+The images of `config/samples.yaml` are MNI downloads that you place under
+`input_dir` first, because even the dry run needs them.
+
 From another folder, give the Snakefile with `-s`; the profile next to it is
 found as well.
 
@@ -85,6 +88,11 @@ line runs the job as the calling user (`--user $(id -u):$(id -g)`), so the files
 belong to you, and mounts the results folder at the same path, so the MATLAB
 statements use host paths. Each job gets its own `TMPDIR`, because iso2mesh writes
 fixed file names.
+
+So `snakemake --lint` reports a missing `container:` or `conda:` directive for
+these rules, and for `landmarks`, `headmodel` and `qc`, which run in the cedalion
+environment. It also reports that those three rules have no log, because
+`run_step.py` writes none yet.
 
 A job reruns when an input is newer than its outputs, when its recorded params
 changed (`cortex_vertices`, the TPM, `erase`, `resample_mm`) or when its set of
