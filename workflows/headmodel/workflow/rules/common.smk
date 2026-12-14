@@ -5,6 +5,7 @@
 import os
 import re
 import shlex
+from pathlib import Path
 
 import yaml
 from snakemake.utils import validate
@@ -12,7 +13,7 @@ from snakemake.utils import validate
 TISSUES = ["air", "skin", "bone", "csf", "gray", "white"]
 
 # workflows/headmodel/: config paths that are not absolute start here
-WORKFLOW_ROOT = os.path.dirname(workflow.basedir)
+WORKFLOW_ROOT = Path(workflow.basedir).parent.as_posix()
 
 validate(config, "../schemas/config.schema.yaml")
 
@@ -28,14 +29,12 @@ def flag(value):
 
 def workflow_path(path):
     """A path from the config, relative to workflows/headmodel if not absolute."""
-    return path if os.path.isabs(path) else os.path.join(WORKFLOW_ROOT, path)
+    return Path(WORKFLOW_ROOT, path).as_posix()
 
 
 def input_path(path):
     """An input image path, relative to config input_dir if not absolute."""
-    if os.path.isabs(path):
-        return path
-    return os.path.join(os.path.abspath(config.get("input_dir") or "."), path)
+    return Path(os.path.abspath(config.get("input_dir") or "."), path).as_posix()
 
 
 def load_samples(fname):
@@ -69,7 +68,7 @@ def load_samples(fname):
 
 SAMPLES = load_samples(workflow_path(config["samples"]))
 
-RESULTS_DIR = os.path.abspath(config["results_dir"])
+RESULTS_DIR = Path(os.path.abspath(config["results_dir"])).as_posix()
 SAMPLE_DIR = f"{RESULTS_DIR}/{{sample}}"
 LOG_DIR = f"{RESULTS_DIR}/logs/{{sample}}"
 

@@ -1303,7 +1303,7 @@ def make_landmarks(
     fiducials_mni152 = _optional(fiducials_mni152)
     mni152_to_native = _optional(mni152_to_native)
     if (fiducials is None) == (fiducials_mni152 is None):
-        raise ValueError("give either fiducials or fiducials_mni152, not both.")
+        raise ValueError("give either fiducials or fiducials_mni152.")
     if fiducials_mni152 is not None and mni152_to_native is None:
         raise ValueError("fiducials_mni152 needs the y_ deformation field.")
 
