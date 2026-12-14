@@ -68,6 +68,6 @@ def test_test_config_dry_run_resolves(tmp_path):
     )
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "workflow/profiles/default" in output
+    assert str(Path("workflow", "profiles", "default")) in output
     for rule in ("stage_t1", "spm_segment", "parcellation", "headmodel", "qc"):
         assert f"rule {rule}:" in output, rule
