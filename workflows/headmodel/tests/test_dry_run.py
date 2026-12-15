@@ -130,7 +130,8 @@ def test_shipped_sheet_from_another_folder(tmp_path):
 def test_imported_as_module(tmp_path):
     """A study workflow imports this one; its relative paths start in its folder.
 
-    The study config names three keys only: the rest are the defaults of
+    The study config holds the module's keys under headmodel, next to a key of its
+    own. The module names three keys only: the rest are the defaults of
     config/config.yaml, and fiducials_mni152 is the file shipped with the module.
     """
     (tmp_path / "data").mkdir()
@@ -146,13 +147,14 @@ def test_imported_as_module(tmp_path):
         "  sub-02:\n    t1: t1.nii\n    fiducials: estimate\n"
     )
     (tmp_path / "config" / "config.yaml").write_text(
-        "samples: config/samples.yaml\ninput_dir: data\nresults_dir: results\n"
+        "study_name: demo\nheadmodel:\n  samples: config/samples.yaml\n"
+        "  input_dir: data\n  results_dir: results\n"
     )
     (tmp_path / "Snakefile").write_text(
         'configfile: "config/config.yaml"\n\n'
         "module headmodel:\n"
         f"    snakefile: {str(SNAKEFILE)!r}\n"
-        "    config: config\n\n"
+        '    config: config["headmodel"]\n\n'
         "use rule * from headmodel as headmodel_*\n"
     )
     result = subprocess.run(

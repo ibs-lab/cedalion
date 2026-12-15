@@ -40,6 +40,21 @@ The images of `config/samples.yaml` are MNI downloads that you place under
 From another folder, give the Snakefile with `-s`; the profile next to it is
 found as well.
 
+A study workflow can import this one as a module. Give the module its settings
+under one key of the study config:
+
+```python
+module headmodel:
+    snakefile: "<path to>/workflows/headmodel/workflow/Snakefile"
+    config: config["headmodel"]
+
+use rule * from headmodel as headmodel_*
+```
+
+The module fills that key with the defaults of `config/config.yaml` and leaves the
+other keys of the study config alone. Relative paths in it start in the working
+directory, as in a standalone run.
+
 The target `segmentation` runs every rule of the image and imports nothing from
 cedalion: the host needs Snakemake, numpy, nibabel and Docker (or Apptainer). The
 default target adds the cedalion rules `landmarks`, `headmodel` and `qc`; run it in
