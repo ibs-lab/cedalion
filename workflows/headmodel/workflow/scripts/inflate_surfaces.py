@@ -146,7 +146,8 @@ def join_hemispheres(lh_gifti, rh_gifti, split_json, inflated_obj, layout=True):
 
 def _run_from_snakemake(smk):
     sys.stdout = sys.stderr = open(smk.log[0], "w")
-    if smk.rule == "inflate_split":
+    # by the outputs, not smk.rule: an importing workflow may rename the rules
+    if "split" in smk.output.keys():
         split_hemispheres(smk.input.brain_obj, smk.input.parcels, smk.input.reference,
                           smk.output.lh, smk.output.rh, smk.output.split)
     else:

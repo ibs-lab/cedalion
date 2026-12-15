@@ -10,16 +10,13 @@ folder with ``headmodel_manifest.json`` for
     snakemake --cores 1                   # everything (rule all)
 
 Settings: config/config.yaml; samples: config/samples.yaml (see README.md).
+rules/common.smk reads the defaults of config/config.yaml itself, so that they
+apply also when another workflow imports this one as a module.
 """
-
-import os
 
 from snakemake.utils import min_version
 
 min_version("8.0")
-
-
-configfile: os.path.join(workflow.basedir, "..", "config", "config.yaml")
 
 
 include: "rules/common.smk"

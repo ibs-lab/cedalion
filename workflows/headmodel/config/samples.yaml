@@ -12,9 +12,10 @@
 #   mni_from               mni152 | mni305 | deformation (see README.md)
 #   ras_crs                name of the RAS coordinate system in the manifest
 #   fiducials              markup file with Nz, Iz, LPA, RPA in the RAS of the
-#                          image, relative to workflows/headmodel; without it
-#                          the MNI152 fiducials of config fiducials_mni152 are
-#                          mapped through SPM's y_
+#                          image; without it the MNI152 fiducials of config
+#                          fiducials_mni152 are mapped through SPM's y_
+# Relative paths of fiducials and tpm start in workflows/headmodel in this sheet,
+# in the working directory in a sheet of your own.
 
 # Marker rods of the ICBM-152 2020 templates: a bar at |x| = 86 to 94 mm and
 # y = -47 to -9 mm above each ear, from the helix (z = -18 mm) up to z = 92 mm.

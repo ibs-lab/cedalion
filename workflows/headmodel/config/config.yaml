@@ -1,8 +1,11 @@
-# Settings of the head model workflow (Snakefile). Override any key on the
-# command line, e.g. --config results_dir=/data/headmodels input_dir=/data/raw
+# Settings of the head model workflow (Snakefile), and the defaults of every key
+# that another config leaves out: --configfile, --config, or the config of a
+# workflow that imports this one as a module.
+#   snakemake --config results_dir=/data/headmodels input_dir=/data/raw
+# Relative paths in another config start in the working directory; the defaults
+# of samples and fiducials_mni152 here are files of workflows/headmodel.
 
-# Sample sheet (YAML, see samples.yaml; relative to workflows/headmodel) and
-# where relative image paths start (relative to the working directory).
+# Sample sheet (YAML, see samples.yaml) and where relative image paths start.
 samples: config/samples.yaml
 input_dir: .
 

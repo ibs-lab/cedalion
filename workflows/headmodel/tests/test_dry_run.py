@@ -63,6 +63,7 @@ def test_test_config_dry_run_resolves(tmp_path):
     result = subprocess.run(
         ["snakemake", "-s", str(SNAKEFILE), "-n", "--directory", str(tmp_path),
          "--configfile", str(test / "config" / "config.yaml"), "--config",
+         f"samples={test / 'config' / 'samples.yaml'}",
          f"input_dir={test / 'data'}", f"results_dir={tmp_path / 'results'}"],
         cwd=tmp_path, capture_output=True, text=True,
     )
@@ -71,3 +72,43 @@ def test_test_config_dry_run_resolves(tmp_path):
     assert str(Path("workflow", "profiles", "default")) in output
     for rule in ("stage_t1", "spm_segment", "parcellation", "headmodel", "qc"):
         assert f"rule {rule}:" in output, rule
+
+
+def test_imported_as_module(tmp_path):
+    """A study workflow imports this one; its relative paths start in its folder.
+
+    The study config names three keys only: the rest are the defaults of
+    config/config.yaml, and fiducials_mni152 is the file shipped with the module.
+    """
+    (tmp_path / "data").mkdir()
+    nib.save(nib.Nifti1Image(np.zeros((4, 4, 4), np.float32), np.eye(4)),
+             tmp_path / "data" / "t1.nii")
+    (tmp_path / "fiducials").mkdir()
+    shutil.copy(WORKFLOW_ROOT / "resources" / "fiducials" / "colin27.mrk.json",
+                tmp_path / "fiducials" / "sub-01.mrk.json")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "samples.yaml").write_text(
+        "samples:\n"
+        "  sub-01:\n    t1: t1.nii\n    fiducials: fiducials/sub-01.mrk.json\n"
+        "  sub-02:\n    t1: t1.nii\n"
+    )
+    (tmp_path / "config" / "config.yaml").write_text(
+        "samples: config/samples.yaml\ninput_dir: data\nresults_dir: results\n"
+    )
+    (tmp_path / "Snakefile").write_text(
+        'configfile: "config/config.yaml"\n\n'
+        "module headmodel:\n"
+        f"    snakefile: {str(SNAKEFILE)!r}\n"
+        "    config: config\n\n"
+        "use rule * from headmodel as headmodel_*\n"
+    )
+    result = subprocess.run(
+        ["snakemake", "-n", "-p", "headmodel_all"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "rule headmodel_spm_segment:" in output
+    assert str(tmp_path / "fiducials" / "sub-01.mrk.json") in output
+    shipped = WORKFLOW_ROOT / "resources" / "fiducials" / "icbm152.mrk.json"
+    assert shipped.as_posix() in output

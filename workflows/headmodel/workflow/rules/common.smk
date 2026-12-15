@@ -14,8 +14,50 @@ from snakemake.utils import validate
 
 TISSUES = ["air", "skin", "bone", "csf", "gray", "white"]
 
-# workflows/headmodel/: config paths that are not absolute start here
-WORKFLOW_ROOT = Path(workflow.basedir).parent.as_posix()
+
+# ---------------------------------------------------------------------------
+# Config: the defaults of config/config.yaml, then the user's settings
+# ---------------------------------------------------------------------------
+# Relative paths in the user's config and sample sheet start in the working
+# directory. Relative paths in the files shipped with the workflow (the defaults
+# of config/config.yaml and config/samples.yaml) start in workflows/headmodel;
+# workflow.source_path finds them also when another workflow imports this one as
+# a module, from a local folder or from GitHub. It resolves relative to the file
+# that calls it, so it is only called in this file.
+def shipped_file(path):
+    """Local path of a file of workflows/headmodel, e.g. config/config.yaml."""
+    return Path(str(workflow.source_path(f"../../{path}"))).as_posix()
+
+
+def merged(defaults, overrides):
+    """defaults updated with overrides, nested mappings key by key."""
+    out = dict(defaults)
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            value = merged(out[key], value)
+        out[key] = value
+    return out
+
+
+def load_config(user):
+    """The defaults of config/config.yaml with the user's settings on top.
+
+    A module gets the config of the importing workflow, and Snakemake ignores the
+    configfile directive of a module: so the defaults are read here, also for a
+    standalone run (snakemake [--configfile ...] [--config ...]).
+    """
+    with open(shipped_file("config/config.yaml")) as fin:
+        defaults = yaml.safe_load(fin)
+    for key in ("samples", "fiducials_mni152"):
+        if key not in user:
+            defaults[key] = shipped_file(defaults[key])
+    return merged(defaults, user)
+
+
+_config = load_config(config)
+config.clear()
+config.update(_config)
+del _config
 
 validate(config, "../schemas/config.schema.yaml")
 
@@ -29,9 +71,9 @@ def flag(value):
     return bool(value)
 
 
-def workflow_path(path):
-    """A path from the config, relative to workflows/headmodel if not absolute."""
-    return Path(WORKFLOW_ROOT, path).as_posix()
+def config_path(path):
+    """A path from the config, relative to the working directory if not absolute."""
+    return Path(os.path.abspath(path)).as_posix()
 
 
 def input_path(path):
@@ -45,12 +87,20 @@ def load_samples(fname):
     The schema checks names, keys and types. Checked here: the SHA256 digests,
     because YAML reads an unquoted digest of digits as a number and the schema
     message would not say to quote it, and atra, which needs config atra_home.
+    The files fiducials and tpm become absolute paths: in the shipped sheet
+    relative to workflows/headmodel, else to the working directory.
     """
     with open(fname) as fin:
         sheet = yaml.safe_load(fin) or {}
     validate(sheet, "../schemas/samples.schema.yaml")
     samples = sheet["samples"]
+    shipped = fname == shipped_file("config/samples.yaml")
+    resolve = shipped_file if shipped else config_path
     for name, sample in samples.items():
+        if sample.get("fiducials"):
+            sample["fiducials"] = resolve(sample["fiducials"])
+        if sample.get("tpm") not in (None, "eTPM", "TPM"):
+            sample["tpm"] = resolve(sample["tpm"])
         for key in ("t1_sha256", "t2_sha256"):
             digest = sample.get(key)
             if digest is not None and not (
@@ -68,7 +118,7 @@ def load_samples(fname):
     return samples
 
 
-SAMPLES = load_samples(workflow_path(config["samples"]))
+SAMPLES = load_samples(config_path(config["samples"]))
 
 RESULTS_DIR = Path(os.path.abspath(config["results_dir"])).as_posix()
 SAMPLE_DIR = f"{RESULTS_DIR}/{{sample}}"
@@ -208,7 +258,7 @@ def tpm(sample):
         return "fullfile(pwd, 'Huang_et_al_2013', 'eTPM.nii')", None
     if choice == "TPM":
         return "fullfile(spm('Dir'), 'tpm', 'TPM.nii')", None
-    path = os.path.abspath(workflow_path(choice))
+    path = config_path(choice)
     return matlab_str(path), os.path.dirname(path)
 
 
@@ -291,10 +341,10 @@ def fiducial_inputs(wc):
     """Fiducials from the sample's file, else MNI152 fiducials through SPM's y_."""
     fiducials = SAMPLES[wc.sample].get("fiducials")
     if fiducials:
-        return {"fiducials": workflow_path(fiducials),
+        return {"fiducials": fiducials,
                 "fiducials_mni152": [], "mni152_to_native": []}
     return {
         "fiducials": [],
-        "fiducials_mni152": workflow_path(config["fiducials_mni152"]),
+        "fiducials_mni152": config_path(config["fiducials_mni152"]),
         "mni152_to_native": f"{RESULTS_DIR}/{wc.sample}/y_{base(wc.sample)}.nii",
     }

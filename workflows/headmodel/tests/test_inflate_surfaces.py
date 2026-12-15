@@ -101,6 +101,35 @@ def test_split_rejects_right_hemisphere_first(two_hemispheres):
         split(folder)
 
 
+class Files(dict):
+    """Named files as Snakemake passes them: smk.input.lh and smk.input.keys()."""
+
+    __getattr__ = dict.__getitem__
+
+
+def test_snakemake_jobs_work_with_renamed_rules(two_hemispheres, monkeypatch):
+    """Split and join run by their files, also when a module renames the rules."""
+    folder, world, faces, n_left = two_hemispheres
+    monkeypatch.setattr("sys.stdout", None)
+    monkeypatch.setattr("sys.stderr", None)
+    gii = {"lh": folder / "lh.gii", "rh": folder / "rh.gii",
+           "split": folder / "split.json"}
+
+    class Job:
+        def __init__(self, rule, input, output):
+            self.rule, self.input, self.output = rule, Files(input), Files(output)
+            self.log = [folder / f"{rule}.log"]
+
+    inflate._run_from_snakemake(Job(
+        "headmodel_inflate_split",
+        {"brain_obj": folder / "mask_brain.obj", "parcels": folder / "parcels.json",
+         "reference": folder / "ref.nii"}, gii))
+    inflate._run_from_snakemake(Job(
+        "headmodel_inflate_join", gii, {"inflated": folder / "out.obj"}))
+    vertices, out_faces = inflate.read_obj(folder / "out.obj")
+    np.testing.assert_array_equal(out_faces, faces)
+
+
 def test_join_rejects_changed_vertex_count(two_hemispheres):
     """An inflated hemisphere with another vertex count is an error."""
     folder, world, faces, n_left = two_hemispheres
