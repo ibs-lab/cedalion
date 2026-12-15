@@ -40,6 +40,10 @@ volume_meshes: true
 # Inflated cortex (spm_mesh_inflate per hemisphere) for the manifest.
 inflate: true
 
+# Cortical atlas of parcels.json; label_subject_and_write_json of the image
+# supports only Schaefer17_600.
+atlas: Schaefer17_600
+
 # ATRA (prepare: atra) is in no image; give the folder of an ATRA installation.
 atra_home: null
 

@@ -52,6 +52,9 @@ properties:
     $ref: "#/$defs/switch"
   inflate:
     $ref: "#/$defs/switch"
+  atlas:
+    description: the image's label_subject_and_write_json supports only this one
+    enum: [Schaefer17_600]
   atra_home:
     $ref: "#/$defs/path_or_null"
   mni_from:
@@ -87,6 +90,7 @@ required:
   - maxvoxelvolume
   - volume_meshes
   - inflate
+  - atlas
   - mni_from
   - ras_crs
   - fiducials_mni152

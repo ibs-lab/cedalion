@@ -268,8 +268,7 @@ def tpm_binds():
 
 
 ATLAS_DIR = "fullfile(pwd, 'Schaefer2018_Parcellations')"
-ATLAS = "Schaefer17_600"
-LABELMAPS = [f"fsaverage6.{h}.{ATLAS}.labelmap.json" for h in ("L", "R")]
+ATLAS = config["atlas"]
 CAT12 = "fullfile(pwd, 'fieldtrip', 'external', 'spm12', 'toolbox', 'cat12')"
 
 SCALP_VERTICES = int(config["num_vertices"])
@@ -297,7 +296,6 @@ def segmentation_targets(sample):
         f"{d}/parcels.json",
         f"{d}/y_{base(sample)}.nii",
         f"{d}/iy_{base(sample)}.nii",
-        *[f"{d}/{name}" for name in LABELMAPS],
     ]
     if flag(config["volume_meshes"]):
         targets.append(f"{d}/mesh6_maxvox{MAX_VOXEL_VOLUME}.msh")

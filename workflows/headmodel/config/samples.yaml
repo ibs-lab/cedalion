@@ -33,7 +33,7 @@ colin27_bar: &colin27_bar
 samples:
   # Colin27 1998, https://nist.mni.mcgill.ca/colin-27-average-brain/
   # https://packages.bic.mni.mcgill.ca/mni-models/colin27/mni_colin27_1998_nifti.zip
-  colin27_old:
+  colin27_1998:
     t1: mni_colin27_1998_nifti/colin27_t1_tal_lin.nii
     t1_sha256: 81a80619f6714c8a101847ce51c47e8e87e06324bad4188200e6aeb127511ace
     prepare:
@@ -45,7 +45,7 @@ samples:
 
   # Colin27 2008, https://nist.mni.mcgill.ca/colin-27-average-brain-2008/
   # https://packages.bic.mni.mcgill.ca/mni-models/colin27/mni_colin27_2008_nifti.zip
-  colin27_new:
+  colin27_2008:
     t1: mni_colin27_2008_nifti/colin27_t1_tal_hires.nii
     t1_sha256: 10b86cacc27ce5506061c4d638d65046d41a63d23efe5c334e70fe6d37972e7f
     t2: mni_colin27_2008_nifti/colin27_t2_tal_hires.nii
@@ -60,7 +60,7 @@ samples:
   # ICBM 2020 nonlinear symmetric,
   # https://nist.mni.mcgill.ca/icbm-152-extended-nonlinear-atlases-2020/
   # https://www.bic.mni.mcgill.ca/~vfonov/icbm/2020/icbm152_ext55_model_sym_2020_nifti.zip
-  icbm152_old:
+  icbm152_sym:
     t1: icbm152_ext55_model_sym_2020/mni_icbm152_t1_tal_nlin_sym_55_ext.nii
     t1_sha256: bad3611afb49e226e33463bbd9036ec14038675ad2f12aba010945681e36cb07
     prepare:
@@ -72,7 +72,7 @@ samples:
   # ICBM 2020 nonlinear asymmetric,
   # https://nist.mni.mcgill.ca/icbm-152-extended-nonlinear-atlases-2020/
   # https://www.bic.mni.mcgill.ca/~vfonov/icbm/2020/icbm152_ext55_model_asym_2020_nifti.zip
-  icbm152_new:
+  icbm152_asym:
     # T1 alone: with the T2, SPM segments the air cavities as bone.
     t1: icbm152_ext55_model_asym_2020/mni_icbm152_t1_tal_nlin_asym_55_ext.nii
     t1_sha256: 3072bfd5b62fb85ffab84e3e4cd3db1653c3627cea8eb2b08776bfd41044a424

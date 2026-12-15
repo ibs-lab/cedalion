@@ -274,11 +274,7 @@ rule cat12:
 
 
 rule parcellation:
-    """Schaefer parcels on the CAT12 cortex at cortex_vertices vertices.
-
-    Also copies the atlas labelmaps out of the image: the Python steps take the
-    parcel colors and the full parcel list from them.
-    """
+    """Parcels of config atlas on the CAT12 cortex at cortex_vertices vertices."""
     input:
         img=lambda wc: image(wc.sample),
         surfaces=lambda wc: [p.format(sample=wc.sample, base=base(wc.sample))
@@ -286,19 +282,14 @@ rule parcellation:
     output:
         brain=f"{SAMPLE_DIR}/mask_brain.obj",
         parcels=f"{SAMPLE_DIR}/parcels.json",
-        labelmaps=[f"{SAMPLE_DIR}/{name}" for name in LABELMAPS],
     log:
         f"{LOG_DIR}/parcellation.log",
     params:
-        # recorded by Snakemake (cmd is not, it reads input), so a new count reruns
+        # recorded by Snakemake (cmd is not, it reads input), so a new value reruns
         cortex_vertices=CORTEX_VERTICES,
+        atlas=ATLAS,
         cmd=lambda wc, input: (
-            f"label_subject_and_write_json({matlab_str(input.img)}, {ATLAS_DIR}, {CORTEX_VERTICES}); "
-            + " ".join(
-                f"copyfile(fullfile({ATLAS_DIR}, '{name}'), "
-                f"{matlab_str(f'{RESULTS_DIR}/{wc.sample}')});"
-                for name in LABELMAPS
-            )
+            f"label_subject_and_write_json({matlab_str(input.img)}, {ATLAS_DIR}, {CORTEX_VERTICES})"
         ),
     threads: THREADS
     resources:
