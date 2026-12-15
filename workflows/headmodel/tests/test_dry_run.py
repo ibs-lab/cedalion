@@ -7,6 +7,7 @@ from pathlib import Path
 import nibabel as nib
 import numpy as np
 import pytest
+import yaml
 
 WORKFLOW_ROOT = Path(__file__).parents[1]
 SNAKEFILE = WORKFLOW_ROOT / "workflow" / "Snakefile"
@@ -72,6 +73,58 @@ def test_test_config_dry_run_resolves(tmp_path):
     assert str(Path("workflow", "profiles", "default")) in output
     for rule in ("stage_t1", "spm_segment", "parcellation", "headmodel", "qc"):
         assert f"rule {rule}:" in output, rule
+
+
+def landmarks_inputs(output):
+    """Input paths of the first landmarks job in the printed DAG."""
+    block = output.split("rule landmarks:", 1)[1]
+    line = next(line for line in block.splitlines() if "input:" in line)
+    return line.split("input:", 1)[1].strip().split(", ")
+
+
+def test_shipped_files_keep_their_path(tmp_path):
+    """The shipped MNI152 fiducials are the file of the checkout in every run.
+
+    A path that changed between runs would rerun landmarks, headmodel and qc each
+    time, because Snakemake reruns a job whose set of input files changed.
+    """
+    test = WORKFLOW_ROOT / ".test"
+    command = [
+        "snakemake", "-s", str(SNAKEFILE), "-n", "--directory", str(tmp_path),
+        "--configfile", str(test / "config" / "config.yaml"), "--config",
+        f"samples={test / 'config' / 'samples.yaml'}",
+        f"input_dir={test / 'data'}", f"results_dir={tmp_path / 'results'}",
+    ]
+    outputs = []
+    for _ in range(2):
+        result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+        outputs.append(result.stdout + result.stderr)
+        assert result.returncode == 0, outputs[-1]
+    shipped = WORKFLOW_ROOT / "resources" / "fiducials" / "icbm152.mrk.json"
+    first, second = (landmarks_inputs(output) for output in outputs)
+    assert shipped.resolve().as_posix() in first
+    assert second == first
+
+
+def test_shipped_sheet_from_another_folder(tmp_path):
+    """With -s from another folder, the shipped sheet finds its fiducial files."""
+    with open(WORKFLOW_ROOT / "config" / "samples.yaml") as fin:
+        samples = yaml.safe_load(fin)["samples"]
+    for sample in samples.values():
+        for key in ("t1", "t2"):
+            if sample.get(key):
+                image = tmp_path / "data" / sample[key]
+                image.parent.mkdir(parents=True, exist_ok=True)
+                image.touch()
+    result = subprocess.run(
+        ["snakemake", "-s", str(SNAKEFILE), "-n", "--config", "input_dir=data",
+         "results_dir=results"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    colin = WORKFLOW_ROOT / "resources" / "fiducials" / "colin27.mrk.json"
+    assert colin.resolve().as_posix() in output
 
 
 def test_imported_as_module(tmp_path):

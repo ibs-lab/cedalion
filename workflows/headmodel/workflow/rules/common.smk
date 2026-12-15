@@ -20,12 +20,20 @@ TISSUES = ["air", "skin", "bone", "csf", "gray", "white"]
 # ---------------------------------------------------------------------------
 # Relative paths in the user's config and sample sheet start in the working
 # directory. Relative paths in the files shipped with the workflow (the defaults
-# of config/config.yaml and config/samples.yaml) start in workflows/headmodel;
-# workflow.source_path finds them also when another workflow imports this one as
-# a module, from a local folder or from GitHub. It resolves relative to the file
-# that calls it, so it is only called in this file.
+# of config/config.yaml and config/samples.yaml) start in workflows/headmodel,
+# also when another workflow imports this one as a module.
+LOCAL_ROOT = Path(str(workflow.current_basedir)).resolve().parents[1]
+
+
 def shipped_file(path):
-    """Local path of a file of workflows/headmodel, e.g. config/config.yaml."""
+    """Path of a file of workflows/headmodel, e.g. config/config.yaml.
+
+    A local checkout gives its own file, so the path stays the same from one run
+    to the next. A module imported from GitHub gets Snakemake's cached copy.
+    """
+    local = LOCAL_ROOT / path
+    if local.is_file():
+        return local.as_posix()
     return Path(str(workflow.source_path(f"../../{path}"))).as_posix()
 
 
@@ -54,6 +62,7 @@ def load_config(user):
     return merged(defaults, user)
 
 
+SHIPPED_SAMPLES = "samples" not in config
 _config = load_config(config)
 config.clear()
 config.update(_config)
@@ -81,7 +90,7 @@ def input_path(path):
     return Path(os.path.abspath(config.get("input_dir") or "."), path).as_posix()
 
 
-def load_samples(fname):
+def load_samples(fname, shipped):
     """The sample sheet, validated, with the defaults of config filled in.
 
     The schema checks names, keys and types. Checked here: the SHA256 digests,
@@ -94,7 +103,6 @@ def load_samples(fname):
         sheet = yaml.safe_load(fin) or {}
     validate(sheet, "../schemas/samples.schema.yaml")
     samples = sheet["samples"]
-    shipped = fname == shipped_file("config/samples.yaml")
     resolve = shipped_file if shipped else config_path
     for name, sample in samples.items():
         if sample["fiducials"] != "estimate":
@@ -118,7 +126,7 @@ def load_samples(fname):
     return samples
 
 
-SAMPLES = load_samples(config_path(config["samples"]))
+SAMPLES = load_samples(config_path(config["samples"]), SHIPPED_SAMPLES)
 
 RESULTS_DIR = Path(os.path.abspath(config["results_dir"])).as_posix()
 SAMPLE_DIR = f"{RESULTS_DIR}/{{sample}}"
