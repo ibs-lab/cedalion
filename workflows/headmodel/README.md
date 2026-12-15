@@ -66,6 +66,45 @@ the entries shipped with the workflow, with the SHA256 of each MNI download.
 - `deformation`: individual heads, the coordinates come from SPM's `iy_` field and
   so lie in the space of SPM's template.
 
+The parcels come from config `atlas`. The image's `label_subject_and_write_json.m`
+hard-codes `Schaefer17_600` and takes no atlas argument, so the schema allows only
+that value.
+
+### Fiducials
+
+Each sample needs `fiducials`: a markup file with Nz, Iz, LPA and RPA in the RAS of
+the image, or `estimate`. The rule `landmarks` maps the MNI152 fiducials of config
+`fiducials_mni152` into every image with SPM's `y_` field and writes them to
+`<results_dir>/<sample>/fiducials_estimate.mrk.json`; with `estimate` it builds
+the landmarks from them. `qc/qc.json` gives the distance of each fiducial to its
+estimate. It warns when the fiducials are only the estimate, and when one lies
+farther than config `max_estimate_distance_mm` from it, as swapped fiducials do.
+For a new head:
+
+1. Build once with `fiducials: estimate`.
+2. Load the head model and pick Nz, Iz, LPA and RPA on the scalp in RAS (right
+   click places a point; a right click on it changes its label):
+
+   ```python
+   import pyvista as pv
+   from cedalion.dot import TwoSurfaceHeadModel
+   from cedalion.io.probe_geometry import save_mrk_json
+   from cedalion.vis.blocks import plot_surface
+
+   head = TwoSurfaceHeadModel.from_manifest(
+       "<results_dir>/<sample>/headmodel/headmodel_manifest.json"
+   )
+   head_ras = head.apply_transform(head.t_ijk2ras)
+   plotter = pv.Plotter()
+   picked = plot_surface(plotter, head_ras.scalp,
+                         pick_landmarks=["Nz", "Iz", "LPA", "RPA"])
+   plotter.show()
+   save_mrk_json("resources/fiducials/<sample>.mrk.json", picked(), "ras")
+   ```
+
+3. Set `fiducials: resources/fiducials/<sample>.mrk.json` in the sample sheet and
+   rerun from `landmarks`: `snakemake --cores 1 -R landmarks`.
+
 ## Rules
 
 | Rule | Runs in | Output |
@@ -75,9 +114,9 @@ the entries shipped with the workflow, with the SHA256 of each MNI download.
 | `remove_background`, `atra` (and `_with_t2`) | image | optional, `<name>_head`, `<name>_RAS` |
 | `spm_segment`, `tissue_masks` | image | SPM segmentation, deformations, masks |
 | `surface_meshes`, `volume_meshes` | image | scalp surface, tetrahedral mesh |
-| `cat12`, `parcellation` | image | `mask_brain.obj`, `parcels.json`, labelmaps |
+| `cat12`, `parcellation` | image | `mask_brain.obj`, `parcels.json` |
 | `inflate_split`, `inflate`, `inflate_join` | host, image, host | `cortex_inflated.obj` |
-| `landmarks` | cedalion | `landmarks.mrk.json` on the scalp |
+| `landmarks` | cedalion | `fiducials_estimate.mrk.json`, `landmarks.mrk.json` on the scalp |
 | `headmodel` | cedalion | `headmodel/` with `headmodel_manifest.json` |
 | `qc` | cedalion | `qc/qc.json` |
 
@@ -132,6 +171,7 @@ head = TwoSurfaceHeadModel.from_manifest(
 ```
 
 `qc/qc.json` reports grid, voxels per tissue, Euler number and watertightness of the
-surfaces, parcels without a vertex, the snap distance of each fiducial and the
-landmark count. It warns when the scalp has handles: a marker in the image, see
-`erase`.
+surfaces, parcels without a vertex, the source of the fiducials, their snap distance
+and distance to the estimate, and the landmark count. It warns when the scalp has
+handles (a marker in the image, see `erase`) and about the fiducials (see
+Fiducials).

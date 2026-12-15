@@ -1,5 +1,6 @@
-# The four template heads (MNI downloads, pristine). Image paths are relative to
-# config input_dir. Keys per sample:
+# Template heads of Colin27 (1998 and 2008 releases) and ICBM-152 2020
+# (symmetric and asymmetric), from the unmodified MNI downloads. Image paths are
+# relative to config input_dir. Keys per sample:
 #   t1, t2 (optional)      image paths; t1_sha256, t2_sha256 checked when staged
 #   prepare (all optional, off by default)
 #     resample_mm          block mean to this voxel size (integer multiple)
@@ -11,9 +12,10 @@
 #   tpm                    overrides config spm_tpm
 #   mni_from               mni152 | mni305 | deformation (see README.md)
 #   ras_crs                name of the RAS coordinate system in the manifest
-#   fiducials              markup file with Nz, Iz, LPA, RPA in the RAS of the
-#                          image; without it the MNI152 fiducials of config
-#                          fiducials_mni152 are mapped through SPM's y_
+#   fiducials              required: markup file with Nz, Iz, LPA, RPA in the
+#                          RAS of the image, or estimate: the MNI152 fiducials
+#                          of config fiducials_mni152 mapped through SPM's y_
+#                          (see README.md for picking them from there)
 # Relative paths of fiducials and tpm start in workflows/headmodel in this sheet,
 # in the working directory in a sheet of your own.
 
