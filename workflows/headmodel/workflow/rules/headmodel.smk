@@ -8,12 +8,19 @@ HEADMODEL_DIR = f"{SAMPLE_DIR}/headmodel"
 
 
 rule landmarks:
-    """10-10 landmarks on mask_scalp.obj from four fiducials snapped to the scalp."""
+    """10-10 landmarks on mask_scalp.obj from four fiducials snapped to the scalp.
+
+    The MNI152 fiducials mapped through SPM's y_ are written as the estimate; the
+    landmarks come from the sample's fiducials file, or from the estimate.
+    """
     input:
-        unpack(fiducial_inputs),
         scalp_surface=f"{SAMPLE_DIR}/mask_scalp.obj",
         reference=f"{SAMPLE_DIR}/mask_gray.nii",
+        fiducials_mni152=config_path(config["fiducials_mni152"]),
+        mni152_to_native=lambda wc: f"{RESULTS_DIR}/{wc.sample}/y_{base(wc.sample)}.nii",
+        fiducials=fiducials_file,
     output:
+        fiducials_estimate=f"{SAMPLE_DIR}/fiducials_estimate.mrk.json",
         landmarks=f"{HEADMODEL_DIR}/landmarks.mrk.json",
         fiducials_report=f"{SAMPLE_DIR}/qc/fiducials.json",
     params:
@@ -68,7 +75,7 @@ rule qc:
         qc_report=f"{SAMPLE_DIR}/qc/qc.json",
     params:
         func=f"{STEPS}:head_model_qc",
-        config={},
+        config={"max_estimate_distance_mm": config["max_estimate_distance_mm"]},
     resources:
         mem_mb=MEM_MB,
     script:

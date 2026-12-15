@@ -1584,6 +1584,7 @@ def mriseg_run(tmp_path):
     r = 21.5
     _write_markups(folder / "fiducials.mrk.json", {
         "Nz": [0, r, 0], "Iz": [0, -r, 0], "LPA": [-r, 0, 0], "RPA": [r, 0, 0]})
+    _deformation_field(folder / "y_identity.nii", AFFINE, SHAPE, lambda w: w)
     return folder, brain, labels
 
 
@@ -1592,13 +1593,24 @@ def _mriseg_masks(folder):
             for t in ("air", "skin", "bone", "csf", "gray", "white")]
 
 
-def _build_head_model(folder, out, **kwargs):
-    steps.make_landmarks(
+def _landmark_args(folder, out, field="y_identity.nii", report_dir=None):
+    """Arguments of make_landmarks; the MNI152 fiducials are the fixture's."""
+    report_dir = report_dir or out
+    return dict(
         scalp_surface=str(folder / "mask_scalp.obj"),
         reference=str(folder / "mask_gray.nii"),
+        fiducials_mni152=str(folder / "fiducials.mrk.json"),
+        mni152_to_native=str(folder / field),
+        fiducials_estimate=str(report_dir / "estimate.mrk.json"),
         landmarks=str(out / "landmarks.mrk.json"),
-        fiducials_report=str(folder / "fiducials.json"),
-        fiducials=str(folder / "fiducials.mrk.json"),
+        fiducials_report=str(report_dir / "fiducials.json"),
+    )
+
+
+def _build_head_model(folder, out, fiducials=None, **kwargs):
+    steps.make_landmarks(
+        **_landmark_args(folder, out, report_dir=folder),
+        fiducials=fiducials or str(folder / "fiducials.mrk.json"),
     )
     args = dict(
         masks=_mriseg_masks(folder),
@@ -1626,11 +1638,11 @@ def test_make_landmarks_on_sphere(mriseg_run, tmp_path):
     folder, _, _ = mriseg_run
     out = tmp_path / "hm"
     out.mkdir()
-    steps.make_landmarks(str(folder / "mask_scalp.obj"), str(folder / "mask_gray.nii"),
-                       str(out / "landmarks.mrk.json"), str(out / "fid.json"),
-                       fiducials=str(folder / "fiducials.mrk.json"))
-    report = json.loads((out / "fid.json").read_text())
+    steps.make_landmarks(**_landmark_args(folder, out),
+                         fiducials=str(folder / "fiducials.mrk.json"))
+    report = json.loads((out / "fiducials.json").read_text())
     assert report["landmarks"] == 73
+    assert report["source"] == "file"
     for distance in report["snap_distance_mm"].values():
         assert distance == pytest.approx(2.0, abs=0.1)
     points = read_mrk_json(str(out / "landmarks.mrk.json"), crs="ras")
@@ -1639,42 +1651,47 @@ def test_make_landmarks_on_sphere(mriseg_run, tmp_path):
     np.testing.assert_allclose(radius, 19.5, atol=0.2)
 
 
-def test_make_landmarks_through_identity_deformation(mriseg_run, tmp_path):
+def test_make_landmarks_writes_estimate_and_builds_from_it(mriseg_run, tmp_path):
+    """The estimate is the y_ field at the MNI152 fiducials; without a file it is used.
+
+    The field shifts every point 1 mm anterior, so the estimate lies 1 mm from the
+    fixture's fiducials, and Nz and Iz lie 3 and 1 mm outside the scalp sphere.
+    """
     folder, _, _ = mriseg_run
-    _deformation_field(tmp_path / "y.nii", AFFINE, SHAPE, lambda w: w)
-    steps.make_landmarks(str(folder / "mask_scalp.obj"), str(folder / "mask_gray.nii"),
-                       str(tmp_path / "a.mrk.json"), str(tmp_path / "a.json"),
-                       fiducials=str(folder / "fiducials.mrk.json"))
-    steps.make_landmarks(str(folder / "mask_scalp.obj"), str(folder / "mask_gray.nii"),
-                       str(tmp_path / "b.mrk.json"), str(tmp_path / "b.json"),
-                       fiducials_mni152=str(folder / "fiducials.mrk.json"),
-                       mni152_to_native=str(tmp_path / "y.nii"))
-    a = json.loads((tmp_path / "a.json").read_text())["snap_distance_mm"]
-    b = json.loads((tmp_path / "b.json").read_text())["snap_distance_mm"]
-    for label in a:
-        assert b[label] == pytest.approx(a[label], abs=1e-4)
+    _deformation_field(folder / "y_shift.nii", AFFINE, SHAPE, lambda w: w + [0, 1, 0])
+    steps.make_landmarks(**_landmark_args(folder, tmp_path, "y_shift.nii"),
+                         fiducials=str(folder / "fiducials.mrk.json"))
+    estimate = read_mrk_json(str(tmp_path / "estimate.mrk.json"), crs="ras")
+    mni = read_mrk_json(str(folder / "fiducials.mrk.json"), crs="ras")
+    np.testing.assert_allclose(estimate.pint.dequantify().values,
+                               mni.pint.dequantify().values + [0, 1, 0], atol=1e-4)
+    report = json.loads((tmp_path / "fiducials.json").read_text())
+    assert report["source"] == "file"
+    for distance in report["estimate_distance_mm"].values():
+        assert distance == pytest.approx(1.0, abs=1e-4)
+    assert report["snap_distance_mm"]["Nz"] == pytest.approx(2.0, abs=0.1)
+
+    steps.make_landmarks(**_landmark_args(folder, tmp_path, "y_shift.nii"),
+                         fiducials=[])
+    report = json.loads((tmp_path / "fiducials.json").read_text())
+    assert report["source"] == "estimate" and report["landmarks"] == 73
+    assert report["estimate_distance_mm"] == dict.fromkeys(steps.FIDUCIALS, 0.0)
+    assert report["snap_distance_mm"]["Nz"] == pytest.approx(3.0, abs=0.1)
+    assert report["snap_distance_mm"]["Iz"] == pytest.approx(1.0, abs=0.1)
 
 
 def test_make_landmarks_rejects_bad_fiducials(mriseg_run, tmp_path):
     folder, _, _ = mriseg_run
-    args = (str(folder / "mask_scalp.obj"), str(folder / "mask_gray.nii"),
-            str(tmp_path / "l.mrk.json"), str(tmp_path / "f.json"))
-    with pytest.raises(ValueError, match="either"):
-        steps.make_landmarks(*args, fiducials=str(folder / "fiducials.mrk.json"),
-                           fiducials_mni152=str(folder / "fiducials.mrk.json"))
-    with pytest.raises(ValueError, match="either"):
-        steps.make_landmarks(*args, fiducials=[], fiducials_mni152=[])
-    with pytest.raises(ValueError, match="y_ deformation"):
-        steps.make_landmarks(*args, fiducials_mni152=str(folder / "fiducials.mrk.json"))
+    args = _landmark_args(folder, tmp_path)
     _write_markups(tmp_path / "far.mrk.json", {
         "Nz": [0, 50, 0], "Iz": [0, -21.5, 0], "LPA": [-21.5, 0, 0],
         "RPA": [21.5, 0, 0]})
     with pytest.raises(ValueError, match="Nz is 30.5 mm from the scalp"):
-        steps.make_landmarks(*args, fiducials=str(tmp_path / "far.mrk.json"))
+        steps.make_landmarks(**args, fiducials=str(tmp_path / "far.mrk.json"))
     _write_markups(tmp_path / "three.mrk.json", {
         "Nz": [0, 21.5, 0], "Iz": [0, -21.5, 0], "LPA": [-21.5, 0, 0]})
     with pytest.raises(ValueError, match="RPA"):
-        steps.make_landmarks(*args, fiducials=str(tmp_path / "three.mrk.json"))
+        steps.make_landmarks(**args, fiducials=str(tmp_path / "three.mrk.json"))
 
 
 def test_make_head_model_and_qc(mriseg_run, tmp_path, monkeypatch):
@@ -1709,6 +1726,7 @@ def test_make_head_model_and_qc(mriseg_run, tmp_path, monkeypatch):
     steps.head_model_qc(str(out / "headmodel_manifest.json"),
                       str(folder / "fiducials.json"), str(tmp_path / "qc.json"))
     qc = json.loads((tmp_path / "qc.json").read_text())
+    assert qc["fiducial_source"] == "file"
     assert qc["grid"] == list(SHAPE)
     assert qc["surfaces"]["scalp"]["euler_number"] == 2
     assert qc["surfaces"]["brain"]["euler_number"] == 2
@@ -1778,6 +1796,35 @@ def test_head_model_qc_warns_on_scalp_with_handle(mriseg_run, tmp_path):
                           str(folder / "fiducials.json"), str(tmp_path / "qc.json"))
     qc = json.loads((tmp_path / "qc.json").read_text())
     assert qc["surfaces"]["scalp"]["euler_number"] == 0
+    assert len(qc["warnings"]) == 1
+
+
+def test_head_model_qc_warns_on_estimate_and_far_fiducials(mriseg_run, tmp_path):
+    """LPA and RPA swapped lie 2 r = 43 mm from their estimate; above 20 mm warns."""
+    folder, _, _ = mriseg_run
+    out = tmp_path / "hm"
+    out.mkdir()
+    r = 21.5
+    _write_markups(tmp_path / "swapped.mrk.json", {
+        "Nz": [0, r, 0], "Iz": [0, -r, 0], "LPA": [r, 0, 0], "RPA": [-r, 0, 0]})
+    _build_head_model(folder, out, fiducials=str(tmp_path / "swapped.mrk.json"))
+    args = (str(out / "headmodel_manifest.json"), str(folder / "fiducials.json"),
+            str(tmp_path / "qc.json"))
+    with pytest.warns(UserWarning, match=r"LPA 43.0 mm, RPA 43.0 mm"):
+        steps.head_model_qc(*args, max_estimate_distance_mm=20.0)
+    qc = json.loads((tmp_path / "qc.json").read_text())
+    assert qc["fiducial_estimate_distance_mm"]["LPA"] == pytest.approx(2 * r)
+    assert qc["fiducial_estimate_distance_mm"]["Nz"] == pytest.approx(0, abs=1e-4)
+    assert len(qc["warnings"]) == 1
+    steps.head_model_qc(*args, max_estimate_distance_mm=45.0)
+    assert json.loads((tmp_path / "qc.json").read_text())["warnings"] == []
+
+    steps.make_landmarks(**_landmark_args(folder, out, report_dir=folder),
+                         fiducials=None)
+    with pytest.warns(UserWarning, match="estimate; pick them"):
+        steps.head_model_qc(*args)
+    qc = json.loads((tmp_path / "qc.json").read_text())
+    assert qc["fiducial_source"] == "estimate"
     assert len(qc["warnings"]) == 1
 
 

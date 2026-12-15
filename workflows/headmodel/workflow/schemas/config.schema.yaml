@@ -63,6 +63,9 @@ properties:
   max_snap_mm:
     type: number
     exclusiveMinimum: 0
+  max_estimate_distance_mm:
+    type: number
+    exclusiveMinimum: 0
   resources:
     type: object
     properties:
@@ -88,5 +91,6 @@ required:
   - ras_crs
   - fiducials_mni152
   - max_snap_mm
+  - max_estimate_distance_mm
   - resources
 additionalProperties: false

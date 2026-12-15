@@ -24,7 +24,7 @@ def dry_run(tmp_path, prepare):
     switches = "".join(f"      {key}: true\n" for key in prepare)
     samples.write_text(
         f"samples:\n  subj:\n    t1: {t1}\n    prepare:\n{switches}"
-        "    mni_from: mni152\n"
+        "    mni_from: mni152\n    fiducials: estimate\n"
     )
     return subprocess.run(
         ["snakemake", "-s", str(SNAKEFILE), "-n", "--config",
@@ -90,7 +90,7 @@ def test_imported_as_module(tmp_path):
     (tmp_path / "config" / "samples.yaml").write_text(
         "samples:\n"
         "  sub-01:\n    t1: t1.nii\n    fiducials: fiducials/sub-01.mrk.json\n"
-        "  sub-02:\n    t1: t1.nii\n"
+        "  sub-02:\n    t1: t1.nii\n    fiducials: estimate\n"
     )
     (tmp_path / "config" / "config.yaml").write_text(
         "samples: config/samples.yaml\ninput_dir: data\nresults_dir: results\n"

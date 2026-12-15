@@ -87,8 +87,8 @@ def load_samples(fname):
     The schema checks names, keys and types. Checked here: the SHA256 digests,
     because YAML reads an unquoted digest of digits as a number and the schema
     message would not say to quote it, and atra, which needs config atra_home.
-    The files fiducials and tpm become absolute paths: in the shipped sheet
-    relative to workflows/headmodel, else to the working directory.
+    The files fiducials (unless estimate) and tpm become absolute paths: in the
+    shipped sheet relative to workflows/headmodel, else to the working directory.
     """
     with open(fname) as fin:
         sheet = yaml.safe_load(fin) or {}
@@ -97,7 +97,7 @@ def load_samples(fname):
     shipped = fname == shipped_file("config/samples.yaml")
     resolve = shipped_file if shipped else config_path
     for name, sample in samples.items():
-        if sample.get("fiducials"):
+        if sample["fiducials"] != "estimate":
             sample["fiducials"] = resolve(sample["fiducials"])
         if sample.get("tpm") not in (None, "eTPM", "TPM"):
             sample["tpm"] = resolve(sample["tpm"])
@@ -337,14 +337,7 @@ def spm_segment_cmd(wc, input):
     )
 
 
-def fiducial_inputs(wc):
-    """Fiducials from the sample's file, else MNI152 fiducials through SPM's y_."""
-    fiducials = SAMPLES[wc.sample].get("fiducials")
-    if fiducials:
-        return {"fiducials": fiducials,
-                "fiducials_mni152": [], "mni152_to_native": []}
-    return {
-        "fiducials": [],
-        "fiducials_mni152": config_path(config["fiducials_mni152"]),
-        "mni152_to_native": f"{RESULTS_DIR}/{wc.sample}/y_{base(wc.sample)}.nii",
-    }
+def fiducials_file(wc):
+    """The sample's fiducials file; none for the keyword estimate."""
+    fiducials = SAMPLES[wc.sample]["fiducials"]
+    return [] if fiducials == "estimate" else fiducials

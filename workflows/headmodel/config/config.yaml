@@ -48,11 +48,14 @@ atra_home: null
 mni_from: deformation
 ras_crs: null
 
-# Samples without a fiducials file: these MNI152 fiducials are mapped into the
-# image with SPM's y_ deformation.
+# MNI152 fiducials, mapped into every image with SPM's y_ deformation as the
+# estimate (<results_dir>/<sample>/fiducials_estimate.mrk.json); samples with
+# fiducials: estimate build their landmarks from it.
 fiducials_mni152: resources/fiducials/icbm152.mrk.json
 # A fiducial farther than this from the scalp stops the landmarks rule.
 max_snap_mm: 20
+# qc warns when a fiducial lies farther than this from its estimate.
+max_estimate_distance_mm: 20
 
 resources:
   threads: 1
