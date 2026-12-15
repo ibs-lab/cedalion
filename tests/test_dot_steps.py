@@ -8,7 +8,7 @@ import trimesh
 
 import cedalion.dot.steps as steps
 from cedalion.dot.head_model import TwoSurfaceHeadModel
-from cedalion.io.probe_geometry import read_fiducials
+from cedalion.io.probe_geometry import read_mrk_json
 
 @pytest.fixture(scope="module")
 def tapping_snirf():
@@ -1521,12 +1521,9 @@ AFFINE[:3, 3] = ORIGIN
 SHAPE = (50, 50, 50)
 MEDIAL_LH = "Background+FreeSurfer_Defined_Medial_Wall_LH"
 MEDIAL_RH = "Background+FreeSurfer_Defined_Medial_Wall_RH"
-LABEL_COLORS = {
-    "L": {MEDIAL_LH: [0.0, 0.0, 0.0], "A_1_LH": [0.2, 0.4, 0.6],
-          "A_2_LH": [1.0, 0.5, 0.0]},
-    "R": {MEDIAL_RH: [0.0, 0.0, 0.0], "A_1_RH": [0.1, 0.9, 0.3],
-          "A_2_RH": [0.5, 0.5, 0.5], "A_3_RH": [0.0, 1.0, 1.0]},
-}
+PARCEL_COLORS = {MEDIAL_LH: [0.0, 0.0, 0.0], "A_1_LH": [0.2, 0.4, 0.6],
+                 "A_2_LH": [1.0, 0.5, 0.0], MEDIAL_RH: [0.0, 0.0, 0.0],
+                 "A_1_RH": [0.1, 0.9, 0.35], "A_2_RH": [0.5, 0.5, 0.5]}
 
 
 def _write_obj(path, world, faces):
@@ -1579,14 +1576,9 @@ def mriseg_run(tmp_path):
     for name in np.unique(labels):
         idx = np.flatnonzero(labels == name)
         parcels.append({"Vertices": idx.tolist() if len(idx) > 1 else int(idx[0]),
-                        "Color": [0, 0, 0], "Label": str(name),
+                        "Color": PARCEL_COLORS[name], "Label": str(name),
                         "Region": name[-2:]})
     (folder / "parcels.json").write_text(json.dumps(parcels))
-
-    for hemi, colors in LABEL_COLORS.items():
-        entries = [{"name": n, "color": c, "key": i}
-                   for i, (n, c) in enumerate(colors.items())]
-        (folder / f"labelmap_{hemi}.json").write_text(json.dumps(entries))
 
     # fiducials 2 mm outside the scalp sphere
     r = 21.5
@@ -1613,7 +1605,6 @@ def _build_head_model(folder, out, **kwargs):
         scalp_surface=str(folder / "mask_scalp.obj"),
         brain_surface=str(folder / "mask_brain.obj"),
         parcels=str(folder / "parcels.json"),
-        labelmaps=[str(folder / "labelmap_L.json"), str(folder / "labelmap_R.json")],
         landmarks=str(out / "landmarks.mrk.json"),
         manifest=str(out / "headmodel_manifest.json"),
         name="sphere",
@@ -1642,9 +1633,9 @@ def test_make_landmarks_on_sphere(mriseg_run, tmp_path):
     assert report["landmarks"] == 73
     for distance in report["snap_distance_mm"].values():
         assert distance == pytest.approx(2.0, abs=0.1)
-    points, system = read_fiducials(out / "landmarks.mrk.json")
+    points = read_mrk_json(str(out / "landmarks.mrk.json"), crs="ras")
     radius = np.linalg.norm(points.pint.dequantify().values, axis=1)
-    assert points.sizes["label"] == 73 and system == "ras"
+    assert points.sizes["label"] == 73
     np.testing.assert_allclose(radius, 19.5, atol=0.2)
 
 
@@ -1702,8 +1693,10 @@ def test_make_head_model_and_qc(mriseg_run, tmp_path, monkeypatch):
     values = np.loadtxt(out / "brain_vertex_coordinates.csv", delimiter=",",
                         skiprows=1, usecols=(2, 3, 4))
     np.testing.assert_allclose(values, brain.vertices, atol=1e-3)
+    # round(255 * c) of the colors in parcels.json, without the medial wall
     colors = json.loads((out / "parcel_colors.json").read_text())
-    assert set(colors) == {"A_1_LH", "A_2_LH", "A_1_RH", "A_2_RH", "A_3_RH"}
+    assert colors == {"A_1_LH": [51, 102, 153], "A_2_LH": [255, 128, 0],
+                      "A_1_RH": [26, 230, 89], "A_2_RH": [128, 128, 128]}
 
     monkeypatch.chdir(tmp_path)
     head = TwoSurfaceHeadModel.from_manifest("hm/headmodel_manifest.json")
@@ -1720,7 +1713,7 @@ def test_make_head_model_and_qc(mriseg_run, tmp_path, monkeypatch):
     assert qc["surfaces"]["scalp"]["euler_number"] == 2
     assert qc["surfaces"]["brain"]["euler_number"] == 2
     assert qc["parcels"] == 4
-    assert qc["parcels_without_vertex"] == ["A_3_RH"]
+    assert qc["parcels_without_vertex"] == []
     assert qc["parcel_vertices"] == int((~np.char.startswith(
         labels.astype(str), "Background")).sum())
     assert qc["parcel_vertices_without_voxel"] == 0
@@ -1755,10 +1748,10 @@ def test_make_head_model_rejects_wrong_inputs(mriseg_run, tmp_path):
     folder, _, _ = mriseg_run
     (tmp_path / "hm").mkdir()
     parcels = json.loads((folder / "parcels.json").read_text())
-    parcels[0]["Label"] = "ID_0 L"
-    (tmp_path / "old.json").write_text(json.dumps(parcels))
-    with pytest.raises(ValueError, match="v1.2"):
-        _build_head_model(folder, tmp_path / "hm", parcels=str(tmp_path / "old.json"))
+    parcels[0]["Vertices"] = parcels[0]["Vertices"][1:]
+    (tmp_path / "gap.json").write_text(json.dumps(parcels))
+    with pytest.raises(ValueError, match="1 vertices are in no parcel"):
+        _build_head_model(folder, tmp_path / "hm", parcels=str(tmp_path / "gap.json"))
 
     with pytest.raises(ValueError, match="deformation"):
         _build_head_model(folder, tmp_path / "hm", mni_from="deformation")
@@ -1798,3 +1791,71 @@ def test_head_model_qc_fails_on_unloadable_model(mriseg_run, tmp_path):
         steps.head_model_qc(str(out / "headmodel_manifest.json"),
                           str(folder / "fiducials.json"), str(tmp_path / "qc.json"))
     assert not (tmp_path / "qc.json").exists()
+
+
+def test_vertex_mni152():
+    points = np.array([[0.0, 0.0, 0.0], [10.0, -20.0, 30.0]])
+    np.testing.assert_array_equal(steps._vertex_mni152(points, "mni152"), points)
+    # FreeSurfer's MNI305 -> MNI152 matrix: the origin maps to its translation
+    mni = steps._vertex_mni152(points, "mni305")
+    np.testing.assert_allclose(mni[0], [-0.0429, 1.5496, 1.1840])
+    np.testing.assert_allclose(
+        mni[1], [0.9975 * 10 + 0.0073 * 20 + 0.0176 * 30 - 0.0429,
+                 0.0146 * 10 - 1.0009 * 20 - 0.0024 * 30 + 1.5496,
+                 -0.0130 * 10 + 0.0093 * 20 + 0.9971 * 30 + 1.1840])
+    with pytest.raises(ValueError, match="iy_"):
+        steps._vertex_mni152(points, "deformation")
+    with pytest.raises(ValueError, match="mni_from"):
+        steps._vertex_mni152(points, "talairach")
+
+
+def test_sample_deformation_linear_field(tmp_path):
+    affine = np.diag([-1.5, 1.5, 1.5, 1.0])
+    affine[:3, 3] = [20, -20, -20]
+    _deformation_field(tmp_path / "y.nii", affine, (30, 30, 30),
+                       lambda w: 2 * w + [1, 2, 3])
+    points = np.array([[0.3, 0.1, -0.7], [-10.2, 5.5, 12.25]])
+    # trilinear interpolation is exact for a linear field
+    np.testing.assert_allclose(steps._sample_deformation(tmp_path / "y.nii", points),
+                               2 * points + [1, 2, 3], atol=1e-4)
+    with pytest.raises(ValueError, match="outside the grid"):
+        steps._sample_deformation(tmp_path / "y.nii", np.array([[100.0, 0, 0]]))
+    nib.Nifti1Image(np.zeros((3, 3, 3), np.float32), affine).to_filename(
+        tmp_path / "t1.nii")
+    with pytest.raises(ValueError, match="no SPM deformation"):
+        steps._sample_deformation(tmp_path / "t1.nii", points)
+
+
+def test_surface_topology_euler_numbers():
+    sphere = steps._surface_topology(trimesh.creation.icosphere(subdivisions=2))
+    torus = steps._surface_topology(trimesh.creation.torus(10, 3))
+    assert sphere["euler_number"] == 2 and sphere["watertight"]
+    assert torus["euler_number"] == 0 and torus["watertight"]
+    assert sphere["components"] == torus["components"] == 1
+
+
+def test_brain_voxel_to_vertex():
+    # white matter r < 8, gray matter 8 <= r < 11, cortex an icosphere of radius 10
+    ijk = np.stack(np.meshgrid(*[np.arange(n) for n in SHAPE], indexing="ij"), -1)
+    radius = np.linalg.norm(ijk + ORIGIN, axis=-1)
+    brain_mask = radius < 11
+    brain = trimesh.creation.icosphere(subdivisions=3, radius=10)
+    labels = np.array([_vertex_parcel(v) for v in brain.vertices])
+    mapping = steps._brain_voxel_to_vertex(brain_mask, AFFINE, brain, labels).tocsr()
+
+    assert mapping.shape == (brain_mask.size, len(brain.vertices))
+    per_voxel = np.asarray(mapping.sum(axis=1)).ravel()
+    assert per_voxel.max() == 1
+    # only brain voxels are mapped
+    assert np.all(brain_mask.ravel()[per_voxel > 0])
+    # every parcel vertex has a voxel, medial wall vertices none
+    per_vertex = np.asarray(mapping.sum(axis=0)).ravel()
+    medial = np.char.startswith(labels.astype(str), "Background")
+    assert np.all(per_vertex[~medial] > 0)
+    assert np.all(per_vertex[medial] == 0)
+    # the parcel of the nearest vertex; on the symmetry planes several are nearest
+    rows, cols = mapping.nonzero()
+    ijk = np.column_stack(np.unravel_index(rows, brain_mask.shape))
+    dist = np.linalg.norm((ijk + ORIGIN)[:, None, :] - brain.vertices[None], axis=-1)
+    nearest = dist <= dist.min(axis=1, keepdims=True) + 1e-6
+    assert all(labels[c] in labels[n] for c, n in zip(cols, nearest))

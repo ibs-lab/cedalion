@@ -2,16 +2,13 @@
 
 from collections import Counter
 
-import nibabel as nib
 import numpy as np
 import pymeshlab
 from tqdm import tqdm
 import trimesh
 import xarray as xr
-import scipy.sparse
 import scipy.spatial
 
-import cedalion
 import cedalion.dataclasses as cdc
 
 
@@ -316,79 +313,3 @@ def parcel_aware_voxels_to_vertices_map(
     return voxel2vertex_indices, voxel_count
 
 
-def brain_voxel_to_vertex(
-    brain_mask: np.ndarray,
-    affine: np.ndarray,
-    brain_ras: trimesh.Trimesh,
-    vertex_parcels: np.ndarray,
-    skip_parcels: tuple[str, ...] = (
-        "Background+FreeSurfer_Defined_Medial_Wall_LH",
-        "Background+FreeSurfer_Defined_Medial_Wall_RH",
-    ),
-) -> scipy.sparse.coo_array:
-    """Parcel-aware mapping of brain voxels onto cortex vertices.
-
-    Each voxel takes the parcel of its nearest vertex. Then
-    :func:`parcel_aware_voxels_to_vertices_map` maps it onto the nearest vertex of
-    that parcel after projection onto the surface, and voxel stealing gives every
-    parcel vertex at least one voxel. Voxels of ``skip_parcels`` stay unmapped.
-
-    Args:
-        brain_mask: Boolean volume (gm | wm).
-        affine: Voxel-to-RAS transform of the mask.
-        brain_ras: Cortex surface in RAS mm.
-        vertex_parcels: Parcel name of every vertex.
-        skip_parcels: Parcels whose voxels stay unmapped; by default the
-            medial wall, as in :func:`parcel_aware_voxels_to_vertices_map`.
-
-    Returns:
-        Sparse matrix (number of grid voxels, number of vertices) with a one for
-        each mapped voxel, rows in C order of the grid as in
-        :func:`cedalion.dot.utils.map_segmentation_mask_to_surface`.
-    """
-    flat_index = np.flatnonzero(brain_mask)
-    voxel_ijk = np.column_stack(np.unravel_index(flat_index, brain_mask.shape))
-    voxel_ras = nib.affines.apply_affine(affine, voxel_ijk)
-
-    vertex_parcels = np.asarray(vertex_parcels).astype(str)
-    _, nearest = scipy.spatial.KDTree(brain_ras.vertices).query(voxel_ras, workers=-1)
-
-    surface = cdc.TrimeshSurface(brain_ras, "ras", cedalion.units.mm)
-    surface.vertex_coords["parcel"] = vertex_parcels
-    cell_coords = xr.DataArray(
-        voxel_ras,
-        dims=("label", "ras"),
-        coords={"label": np.arange(len(voxel_ras)),
-                "parcel": ("label", vertex_parcels[nearest])},
-    ).pint.quantify("mm")
-    voxel_to_vertex, _ = parcel_aware_voxels_to_vertices_map(
-        surface, cell_coords, skip_parcels=skip_parcels, voxel_stealing=True
-    )
-    voxel_to_vertex = np.asarray(voxel_to_vertex.values)
-    mapped = voxel_to_vertex >= 0
-    return scipy.sparse.coo_array(
-        (np.ones(mapped.sum()), (flat_index[mapped], voxel_to_vertex[mapped])),
-        shape=(brain_mask.size, len(brain_ras.vertices)),
-    )
-
-
-def surface_topology(mesh: trimesh.Trimesh) -> dict:
-    """Vertex and face counts, Euler number and watertightness of a surface.
-
-    A closed surface without handles is a topological sphere with Euler number
-    V - E + F = 2; each handle lowers it by 2.
-
-    Args:
-        mesh: The surface.
-
-    Returns:
-        Dictionary with ``vertices``, ``faces``, ``euler_number``, ``watertight``
-        and ``components``.
-    """
-    return {
-        "vertices": int(len(mesh.vertices)),
-        "faces": int(len(mesh.faces)),
-        "euler_number": int(mesh.euler_number),
-        "watertight": bool(mesh.is_watertight),
-        "components": int(len(mesh.split(only_watertight=False))),
-    }

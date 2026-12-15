@@ -30,7 +30,6 @@ rule headmodel:
         scalp_surface=f"{SAMPLE_DIR}/mask_scalp.obj",
         brain_surface=f"{SAMPLE_DIR}/mask_brain.obj",
         parcels=f"{SAMPLE_DIR}/parcels.json",
-        labelmaps=[f"{SAMPLE_DIR}/{name}" for name in LABELMAPS],
         landmarks=f"{HEADMODEL_DIR}/landmarks.mrk.json",
         mni_deformation=lambda wc: (
             [f"{RESULTS_DIR}/{wc.sample}/iy_{base(wc.sample)}.nii"]

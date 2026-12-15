@@ -188,45 +188,6 @@ def read_mrk_json(fname: str, crs: str) -> xr.DataArray:
     return result
 
 
-# coordinateSystem values of a markup file whose positions are RAS mm; LPS files
-# are converted, anything else is rejected
-RAS_LIKE_SYSTEMS = {"RAS", "SCANNER_RAS", "WORLD", "MNI", "MNI152", "MNI305"}
-
-
-def read_fiducials(fname: str | Path) -> tuple[xr.DataArray, str]:
-    """Fiducials of a Slicer markup file in RAS mm, and the file's CRS name.
-
-    ``read_mrk_json`` ignores the file's ``coordinateSystem``. An ``LPS`` file is
-    converted here (x and y point the other way); a system that is not RAS-like is
-    rejected.
-
-    Args:
-        fname: Path to the ``.mrk.json`` file.
-
-    Returns:
-        The points with dims ``("label", "ras")`` in the file's units, and the CRS
-        name: ``"ras"`` for an LPS file, else the lower-case ``coordinateSystem``.
-
-    Raises:
-        ValueError: If the file mixes coordinate systems or uses an unknown one.
-    """
-    with open(fname) as fin:
-        markups = json.load(fin)["markups"]
-    systems = {str(m.get("coordinateSystem", "")).upper() for m in markups}
-    if len(systems) != 1:
-        raise ValueError(f"{fname}: expected one coordinateSystem, got {systems}.")
-    system = systems.pop()
-    points = read_mrk_json(str(fname), crs="ras")
-    if system == "LPS":
-        points = points * xr.DataArray([-1.0, -1.0, 1.0], dims=["ras"])
-    elif system not in RAS_LIKE_SYSTEMS:
-        raise ValueError(
-            f"{fname}: coordinateSystem {system!r} is neither LPS nor one of "
-            f"{sorted(RAS_LIKE_SYSTEMS)}."
-        )
-    return points, ("ras" if system == "LPS" else system.lower())
-
-
 def save_mrk_json(fname: str, landmarks: xr.DataArray, crs: str):
     """Save landmarks to a 3D Slicer ``.mrk.json`` file.
 

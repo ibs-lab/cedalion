@@ -1,12 +1,8 @@
 """Utility functions for image reconstruction."""
 
-from pathlib import Path
-
-import nibabel as nib
 import numpy as np
 import scipy.stats
 import xarray as xr
-from scipy.ndimage import map_coordinates
 from scipy.sparse import coo_array
 
 import cedalion
@@ -232,77 +228,4 @@ mni305_to_mni152 = cdc.affine_transform_from_numpy(
     from_units="mm",
     to_units="mm"
 )
-
-MNI_SOURCES = ("mni152", "mni305", "deformation")
-
-
-def sample_deformation(field: str | Path, positions_mm: np.ndarray) -> np.ndarray:
-    """Values of an SPM deformation field at world positions (trilinear).
-
-    An SPM deformation (``y_*.nii``, ``iy_*.nii``) stores at each voxel of its own
-    grid the world position in another space, as a 5-D image (X, Y, Z, 1, 3).
-
-    Args:
-        field: The deformation NIfTI.
-        positions_mm: World positions on the grid of the field, shape (N, 3).
-
-    Returns:
-        The mapped positions in mm, shape (N, 3).
-
-    Raises:
-        ValueError: If the field is not a deformation or a position lies outside
-            its grid.
-    """
-    image = nib.load(field)
-    if image.ndim != 5 or image.shape[3:] != (1, 3):
-        raise ValueError(f"{field} is no SPM deformation field (X, Y, Z, 1, 3).")
-    ijk = nib.affines.apply_affine(np.linalg.inv(image.affine), positions_mm)
-    upper = np.array(image.shape[:3]) - 1
-    outside = np.any((ijk < -0.5) | (ijk > upper + 0.5), axis=1)
-    if outside.any():
-        raise ValueError(
-            f"{outside.sum()} positions lie outside the grid of {field}; is it the "
-            "field of this image (iy_ maps native to MNI, y_ MNI to native)?"
-        )
-    data = np.asarray(image.dataobj, dtype=np.float32)[:, :, :, 0, :]
-    return np.stack(
-        [map_coordinates(data[..., c], ijk.T, order=1, mode="nearest")
-         for c in range(3)],
-        axis=1,
-    )
-
-
-def vertex_mni152(
-    vertices_ras: np.ndarray, mni_from: str, deformation: str | Path | None = None
-) -> np.ndarray:
-    """MNI152 coordinates of positions given in the RAS of the image.
-
-    Args:
-        vertices_ras: Positions in the RAS of the segmented image, mm, shape (N, 3).
-        mni_from: How the image RAS relates to MNI152:
-            ``"mni152"`` the image RAS is MNI152 (ICBM-152 templates);
-            ``"mni305"`` the image RAS is MNI305 (Colin27), mapped with
-            :data:`mni305_to_mni152`;
-            ``"deformation"`` SPM's ``iy_`` field of the segmentation is sampled at
-            the positions. It lands in the template space of SPM's tissue
-            probability map, not in the RAS of a particular MNI152 template.
-        deformation: The ``iy_`` field, required for ``"deformation"``.
-
-    Returns:
-        MNI152 coordinates in mm, shape (N, 3).
-
-    Raises:
-        ValueError: If ``mni_from`` is unknown, or ``"deformation"`` comes without
-            the field.
-    """
-    if mni_from == "mni152":
-        return np.asarray(vertices_ras, dtype=float)
-    if mni_from == "mni305":
-        matrix = mni305_to_mni152.pint.dequantify().values
-        return nib.affines.apply_affine(matrix, vertices_ras)
-    if mni_from == "deformation":
-        if deformation is None:
-            raise ValueError("mni_from 'deformation' needs the iy_ deformation field.")
-        return sample_deformation(deformation, vertices_ras)
-    raise ValueError(f"mni_from must be one of {MNI_SOURCES}, got {mni_from!r}.")
 
