@@ -1,5 +1,5 @@
 # Image rules: staging, preparation and the MATLAB steps of
-# start_segmentation_cedalion.m (MRIsegmentation v1.2), one statement per rule.
+# start_segmentation_cedalion.m (MRIsegmentation v1.2.1), one statement per rule.
 
 
 # ---------------------------------------------------------------------------
@@ -274,7 +274,7 @@ rule cat12:
 
 
 rule parcellation:
-    """Parcels of config atlas on the CAT12 cortex at cortex_vertices vertices."""
+    """Parcels of config atlas on the CAT12 cortex surface brain_surface."""
     input:
         img=lambda wc: image(wc.sample),
         surfaces=lambda wc: [p.format(sample=wc.sample, base=base(wc.sample))
@@ -288,8 +288,10 @@ rule parcellation:
         # recorded by Snakemake (cmd is not, it reads input), so a new value reruns
         cortex_vertices=CORTEX_VERTICES,
         atlas=ATLAS,
+        brain_surface=BRAIN_SURFACE,
         cmd=lambda wc, input: (
-            f"label_subject_and_write_json({matlab_str(input.img)}, {ATLAS_DIR}, {CORTEX_VERTICES})"
+            f"label_subject_and_write_json({matlab_str(input.img)}, {ATLAS_DIR}, "
+            f"{CORTEX_VERTICES}, [], struct('brain_surface', {matlab_str(BRAIN_SURFACE)}))"
         ),
     threads: THREADS
     resources:

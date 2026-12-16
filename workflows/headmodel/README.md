@@ -3,7 +3,7 @@
 A Snakemake workflow that turns a T1 (and an optional T2) into a head model folder
 for `cedalion.dot.TwoSurfaceHeadModel.from_manifest`. The MATLAB steps run in the
 license-free image of [MRIsegmentation](https://github.com/harmening/MRIsegmentation)
-(`ghcr.io/harmening/mrisegmentation:v1.2`), one `mriseg "<statement>"` call per
+(`ghcr.io/harmening/mrisegmentation:v1.2.1`), one `mriseg "<statement>"` call per
 rule.
 
 ## Layout
@@ -80,6 +80,10 @@ the entries shipped with the workflow, with the SHA256 of each MNI download.
   `cedalion.dot.utils.mni305_to_mni152`;
 - `deformation`: individual heads, the coordinates come from SPM's `iy_` field and
   so lie in the space of SPM's template.
+
+Config `brain_surface` chooses the CAT12 cortex surface of `mask_brain.obj`:
+`pial` (default), `mid` or `white`. `pial` matches the FreeSurfer pial surface
+of cedalion's current default head models.
 
 The parcels come from config `atlas`. The image's `label_subject_and_write_json.m`
 hard-codes `Schaefer17_600` and takes no atlas argument, so the schema allows only

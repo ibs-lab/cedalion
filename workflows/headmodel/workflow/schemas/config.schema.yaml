@@ -52,6 +52,8 @@ properties:
     $ref: "#/$defs/switch"
   inflate:
     $ref: "#/$defs/switch"
+  brain_surface:
+    enum: [pial, mid, white]
   atlas:
     description: the image's label_subject_and_write_json supports only this one
     enum: [Schaefer17_600]
@@ -90,6 +92,7 @@ required:
   - maxvoxelvolume
   - volume_meshes
   - inflate
+  - brain_surface
   - atlas
   - mni_from
   - ras_crs

@@ -75,6 +75,22 @@ def test_test_config_dry_run_resolves(tmp_path):
         assert f"rule {rule}:" in output, rule
 
 
+def test_statements_follow_mrisegmentation_v1_2_1(tmp_path):
+    """The parcellation takes config brain_surface; the segmentation checks classes."""
+    test = WORKFLOW_ROOT / ".test"
+    result = subprocess.run(
+        ["snakemake", "-s", str(SNAKEFILE), "-n", "-p", "--directory", str(tmp_path),
+         "--configfile", str(test / "config" / "config.yaml"), "--config",
+         f"samples={test / 'config' / 'samples.yaml'}",
+         f"input_dir={test / 'data'}", f"results_dir={tmp_path / 'results'}"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "struct('brain_surface', 'pial')" in output
+    assert "check_segmentation('classes'," in output
+
+
 def landmarks_inputs(output):
     """Input paths of the first landmarks job in the printed DAG."""
     block = output.split("rule landmarks:", 1)[1]

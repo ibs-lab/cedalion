@@ -277,6 +277,7 @@ def tpm_binds():
 
 ATLAS_DIR = "fullfile(pwd, 'Schaefer2018_Parcellations')"
 ATLAS = config["atlas"]
+BRAIN_SURFACE = config["brain_surface"]
 CAT12 = "fullfile(pwd, 'fieldtrip', 'external', 'spm12', 'toolbox', 'cat12')"
 
 SCALP_VERTICES = int(config["num_vertices"])
@@ -339,7 +340,8 @@ def spm_segment_cmd(wc, input):
     t2 = matlab_str(input.t2[0]) if input.t2 else "[]"
     return (
         f"check_segmentation('input', {matlab_str(input.img)}); "
-        f"start_seg({matlab_str(input.img)}, {t2}, {tpm(wc.sample)[0]}, false)"
+        f"start_seg({matlab_str(input.img)}, {t2}, {tpm(wc.sample)[0]}, false); "
+        f"check_segmentation('classes', {matlab_str(input.img)})"
     )
 
 
