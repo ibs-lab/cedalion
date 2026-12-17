@@ -55,18 +55,21 @@ def test_od2int(ts):
     assert_allclose(ts, amp, rtol=1e-6, equal_nan=True)
 
 
-def test_od2conc2od():
+@pytest.mark.parametrize("dpf_value, conc_units", [(1, "micromolar * mm"), (6, "micromolar")])
+@pytest.mark.parametrize("wavelengths", [(760.0, 850.0), (700, 900), (810, 820)])
+def test_od2conc2od(dpf_value, conc_units, wavelengths):
     rec = cedalion.data.get_snirf_test_data()[0]
 
-    for wl1, wl2 in [(760.0, 850.0), (700, 900), (810, 820)]:
-        amp = rec["amp"].copy()
-        amp.wavelength.values[:] = [wl1, wl2]
+    amp = rec["amp"].assign_coords(wavelength=list(wavelengths))
 
-        dpf = xr.DataArray([6, 6], dims="wavelength", coords={"wavelength": [wl1, wl2]})
+    dpf = xr.DataArray(
+        [dpf_value, dpf_value], dims="wavelength", coords={"wavelength": list(wavelengths)}
+    )
 
-        od1 = cedalion.nirs.cw.int2od(rec["amp"])
-        conc = cedalion.nirs.cw.od2conc(od1, rec.geo3d, dpf, "prahl")
-        od2 = cedalion.nirs.cw.conc2od(conc, rec.geo3d, dpf, "prahl")
+    od1 = cedalion.nirs.cw.int2od(amp)
+    conc = cedalion.nirs.cw.od2conc(od1, rec.geo3d, dpf, "prahl")
+    assert conc.pint.units == pint.Unit(conc_units)
+    od2 = cedalion.nirs.cw.conc2od(conc, rec.geo3d, dpf, "prahl")
 
     assert od1.pint.units == od2.pint.units
     od1 = od1.pint.dequantify()

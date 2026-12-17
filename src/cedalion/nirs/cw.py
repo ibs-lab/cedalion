@@ -10,7 +10,7 @@ import cedalion.data
 import cedalion.typing as cdt
 import cedalion.validators as validators
 import cedalion.xrutils as xrutils
-from cedalion import cite, units
+from cedalion import cite
 from .common import get_extinction_coefficients, channel_distances
 
 def int2od(amplitudes: cdt.NDTimeSeries, return_baseline: bool = False):
@@ -87,7 +87,9 @@ def od2conc(
 
     Returns:
         conc (xr.DataArray, (channel, *)): A data array containing
-        concentration changes by channel.
+        concentration changes by channel in micromolar. When the first DPF value
+        is 1, pathlength correction is skipped and the result is in
+        micromolar * mm (concentration times pathlength).
     """
     cite("Delpy1988")
     cite("Villringer1997")
@@ -109,10 +111,11 @@ def od2conc(
     # conc = Einv @ (optical_density / ( dists * dpf))
     if dpf[0] != 1:
         conc = xr.dot(Einv, od / (dists * dpf), dim=["wavelength"])
+        conc = conc.pint.to("micromolar")
     else:
-        conc = xr.dot(Einv, od / (dpf * 1*units.mm), dim=["wavelength"])
+        conc = xr.dot(Einv, od / dpf, dim=["wavelength"])
+        conc = conc.pint.to("micromolar * mm")
 
-    conc = conc.pint.to("micromolar")
     conc = conc.pint.quantify({"time": od.time.attrs["units"]})  # got lost in xr.dot
     conc = conc.rename("concentration")
 
@@ -129,6 +132,8 @@ def conc2od(
 
     Args:
         conc (xr.DataArray, (channel, *)): The concentration changes by channel.
+            When the first DPF value is 1, expects concentration times pathlength
+            (e.g. micromolar * mm); otherwise expects concentration (e.g. micromolar).
         geo3d (xr.DataArray): The 3D coordinates of the optodes.
         dpf (xr.DataArray, (wavelength, *)): The differential pathlength factor data.
         spectrum (str, optional): The type of spectrum to use for calculating extinction
@@ -139,8 +144,6 @@ def conc2od(
             optical density data.
     """
 
-    conc = conc.pint.to("molar")
-
     # Get the extinction coefficients for the chosen spectrum
     wavelengths = dpf.wavelength.values.astype(float)
     E = cedalion.nirs.get_extinction_coefficients(spectrum, wavelengths)
@@ -149,9 +152,11 @@ def conc2od(
     dists = cedalion.nirs.channel_distances(conc, geo3d)
     dists = dists.pint.to("mm")
     if dpf[0] != 1:
+        conc = conc.pint.to("molar")
         od = xr.dot(E, conc, dim=["chromo"]) * (dists * dpf)
     else:
-        od = xr.dot(E, conc, dim=["chromo"]) * (1*units.mm * dpf)
+        conc = conc.pint.to("molar * mm")
+        od = xr.dot(E, conc, dim=["chromo"]) * dpf
 
     od = od.rename("optical_density")
 
