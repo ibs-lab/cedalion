@@ -8,10 +8,10 @@ import xarray as xr
 import cedalion
 import cedalion.data
 import cedalion.typing as cdt
-import cedalion.validators as validators
-import cedalion.xrutils as xrutils
-from cedalion import cite, units
-from .common import get_extinction_coefficients, channel_distances
+from cedalion import cite, validators, xrutils
+
+from .common import channel_distances, get_extinction_coefficients
+
 
 def int2od(amplitudes: cdt.NDTimeSeries, return_baseline: bool = False):
     """Calculate optical density from intensity amplitude data.
@@ -69,7 +69,7 @@ def od2int(od: cdt.NDTimeSeries, baseline: cdt.NDTimeSeries):
 def od2conc(
     od: cdt.NDTimeSeries,
     geo3d: cdt.LabeledPoints,
-    dpf: xr.DataArray,
+    dpf: xr.DataArray | None,
     spectrum: str = "prahl",
 ):
     """Calculate concentration changes from optical density data.
@@ -81,23 +81,27 @@ def od2conc(
     Args:
         od (xr.DataArray, (channel, wavelength, *)): The optical density data array
         geo3d (xr.DataArray): The 3D coordinates of the optodes.
-        dpf (xr.DataArray, (wavelength, *)): The differential pathlength factor data
+        dpf (xr.DataArray, (wavelength, *) or None): The differential pathlength factor.
         spectrum (str, optional): The type of spectrum to use for calculating extinction
             coefficients. Defaults to "prahl".
 
     Returns:
         conc (xr.DataArray, (channel, *)): A data array containing
-        concentration changes by channel.
+        concentration changes by channel in micromolar. When the DPF is `None`,
+        pathlength correction is skipped and the result is in
+        micromolar * mm (concentration times pathlength).
     """
     cite("Delpy1988")
     cite("Villringer1997")
+
     validators.has_channel(od)
     validators.has_wavelengths(od)
-    validators.has_wavelengths(dpf)
     validators.has_positions(geo3d, npos=3)
 
-    if not np.all(sorted(od.wavelength.values) == sorted(dpf.wavelength.values)):
-        raise ValueError("the wavelength coordinates of od and dpf do not match!")
+    if dpf is not None:
+        validators.has_wavelengths(dpf)
+        if not np.all(sorted(od.wavelength.values) == sorted(dpf.wavelength.values)):
+            raise ValueError("the wavelength coordinates of od and dpf do not match!")
 
     E = get_extinction_coefficients(spectrum, od.wavelength)
 
@@ -106,13 +110,13 @@ def od2conc(
     dists = channel_distances(od, geo3d)
     dists = dists.pint.to("mm")
 
-    # conc = Einv @ (optical_density / ( dists * dpf))
-    if dpf[0] != 1:
-        conc = xr.dot(Einv, od / (dists * dpf), dim=["wavelength"])
+    if dpf is None:
+        conc = xr.dot(Einv, od, dim=["wavelength"])
+        conc = conc.pint.to("micromolar * mm")
     else:
-        conc = xr.dot(Einv, od / (dpf * 1*units.mm), dim=["wavelength"])
+        conc = xr.dot(Einv, od / (dists * dpf), dim=["wavelength"])
+        conc = conc.pint.to("micromolar")
 
-    conc = conc.pint.to("micromolar")
     conc = conc.pint.quantify({"time": od.time.attrs["units"]})  # got lost in xr.dot
     conc = conc.rename("concentration")
 
@@ -122,36 +126,49 @@ def od2conc(
 def conc2od(
     conc: cdt.NDTimeSeries,
     geo3d: cdt.LabeledPoints,
-    dpf: xr.DataArray,
+    dpf: xr.DataArray | None,
     spectrum: str = "prahl",
+    wavelengths : list | None = None,
 ):
     """Calculate optical density data from concentration changes.
 
     Args:
         conc (xr.DataArray, (channel, *)): The concentration changes by channel.
+            When the DPF value is None, expects concentration times pathlength
+            (e.g. micromolar * mm); otherwise expects concentration (e.g. micromolar).
         geo3d (xr.DataArray): The 3D coordinates of the optodes.
-        dpf (xr.DataArray, (wavelength, *)): The differential pathlength factor data.
+        dpf (xr.DataArray, (wavelength, *) or None): The differential pathlength factor.
         spectrum (str, optional): The type of spectrum to use for calculating extinction
             coefficients. Defaults to "prahl".
+        wavelengths (list or None): If dpf is None assign these wavelength coordinates.
+            Otherwise od wavelengths are adopted from dpf's coordinates and this
+            parameter is ignored.
 
     Returns:
         od (xr.DataArray, (channel, wavelength, *)): A data array containing
             optical density data.
     """
 
-    conc = conc.pint.to("molar")
-
     # Get the extinction coefficients for the chosen spectrum
-    wavelengths = dpf.wavelength.values.astype(float)
+    if dpf is None:
+        if wavelengths is None:
+            raise ValueError("When dpf is None, wavelengths must be provided")
+        else:
+            wavelengths = np.asarray(wavelengths, dtype=float)
+    else:
+        wavelengths = dpf.wavelength.values.astype(float)
+
     E = cedalion.nirs.get_extinction_coefficients(spectrum, wavelengths)
 
     # Calculate distances between optodes for each channel
     dists = cedalion.nirs.channel_distances(conc, geo3d)
     dists = dists.pint.to("mm")
-    if dpf[0] != 1:
-        od = xr.dot(E, conc, dim=["chromo"]) * (dists * dpf)
+    if dpf is None:
+        conc = conc.pint.to("molar * mm")
+        od = xr.dot(E, conc, dim=["chromo"])
     else:
-        od = xr.dot(E, conc, dim=["chromo"]) * (1*units.mm * dpf)
+        conc = conc.pint.to("molar")
+        od = xr.dot(E, conc, dim=["chromo"]) * (dists * dpf)
 
     od = od.rename("optical_density")
 
@@ -164,7 +181,7 @@ def conc2od(
 def beer_lambert(
     amplitudes: cdt.NDTimeSeries,
     geo3d: cdt.LabeledPoints,
-    dpf: xr.DataArray,
+    dpf: xr.DataArray | None,
     spectrum: str = "prahl",
 ):
     """Calculate concentration changes from amplitude via the modified Beer-Lambert law.
@@ -176,7 +193,7 @@ def beer_lambert(
         amplitudes (xr.DataArray, (channel, wavelength, *)): The input data array
             containing the raw intensities.
         geo3d (xr.DataArray): The 3D coordinates of the optodes.
-        dpf (xr.DataArray, (wavelength,*)): The differential pathlength factors
+        dpf (xr.DataArray, (wavelength,*) or None): The differential pathlength factors.
         spectrum (str, optional): The type of spectrum to use for calculating extinction
             coefficients. Defaults to "prahl".
 
@@ -186,10 +203,6 @@ def beer_lambert(
     """
     cite("Delpy1988")
     cite("Villringer1997")
-    validators.has_channel(amplitudes)
-    validators.has_wavelengths(amplitudes)
-    validators.has_wavelengths(dpf)
-    validators.has_positions(geo3d, npos=3)
 
     # calculate optical densities
     od = int2od(amplitudes)

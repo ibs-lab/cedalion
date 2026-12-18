@@ -100,6 +100,45 @@ def _coerce_amplitude_threshold(
     return value * amplitude_units
 
 
+def dpf_from_config(
+    dpf: dict[float, float] | tuple[float] | list[float] | None,
+    wavelengths=None,
+) -> xr.DataArray | None:
+    """Convert differential pathlength factors from a step configuration.
+
+    Args:
+        dpf: DPF values keyed by wavelength, DPF values in the order of
+            ``wavelengths``, or None to skip the pathlength correction.
+        wavelengths: The wavelengths of DPF values given as a tuple or list.
+
+    Returns:
+        The DPFs with a ``wavelength`` dimension, as ``od2conc`` expects them, or
+        None if ``dpf`` is None.
+    """
+    if dpf is None:
+        return None
+
+    if isinstance(dpf, dict):
+        values = list(dpf.values())
+        wavelengths = list(dpf.keys())
+    elif isinstance(dpf, (tuple, list)):
+        if wavelengths is None:
+            raise ValueError("DPFs given as a list need wavelengths.")
+        values = list(dpf)
+        wavelengths = list(wavelengths)
+        if len(values) != len(wavelengths):
+            raise ValueError(
+                f"Got {len(values)} DPF values for {len(wavelengths)} wavelengths "
+                f"{wavelengths}."
+            )
+    else:
+        raise TypeError(
+            f"dpf must be a dict, a tuple, a list or None, got {type(dpf).__name__}."
+        )
+
+    return xr.DataArray(values, dims="wavelength", coords={"wavelength": wavelengths})
+
+
 # Define adapter functions which wrap existing cedalion functionality and adapt from
 # the yaml-interface to the Python function signatures
 @preproc_step("int2od")
@@ -111,19 +150,24 @@ def _int2od(ctx: Context):
 @preproc_step("od2conc")
 def _od2conc(
     ctx: Context,
-    dpf: dict[float, float] | tuple[float] = (1.0, 1.0),
+    dpf: dict[float, float] | tuple[float] | None = None,
     spectrum: str = "prahl",
 ):
-    """TBD."""
+    """Convert optical density to concentrations.
 
-    if isinstance(dpf, dict):
-        dpf_values = list(dpf.values())
-        wavelengths = list(dpf.keys())
-    elif isinstance(dpf, (tuple, list)):
+    Args:
+        ctx: The step context.
+        dpf: DPF values keyed by wavelength, DPF values in the order of the
+            recording's wavelengths, or None (the default) to skip the pathlength
+            correction. Without DPFs, the result is the concentration times the
+            pathlength, in micromolar * mm.
+        spectrum: The extinction spectrum.
+    """
+    wavelengths = None
+    if isinstance(dpf, (tuple, list)):
         # scan other time series in ctx.rec for wavelengths coordinates. First hit wins.
         for ts in ctx.rec.timeseries.values():
             if "wavelength" in ts.coords:
-                dpf_values = list(dpf)
                 wavelengths = ts.wavelength.values
                 break
         else:
@@ -132,12 +176,8 @@ def _od2conc(
                 "timeseries from which wavelengths could be derived."
             )
 
-    dpf = xr.DataArray(
-        dpf_values, dims="wavelength", coords={"wavelength": wavelengths}
-    )
-
     ctx.rec[ctx.step_name] = cedalion.nirs.cw.od2conc(
-        ctx.ts, ctx.rec.geo3d, dpf, spectrum
+        ctx.ts, ctx.rec.geo3d, dpf_from_config(dpf, wavelengths), spectrum
     )
 
 

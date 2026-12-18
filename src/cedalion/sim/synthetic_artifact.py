@@ -321,4 +321,4 @@ def add_chromo_artifacts_2_od(
     conc = cedalion.nirs.cw.od2conc(od, geo3d, dpf)
     conc = add_artifacts(conc, timing, artifacts, mode="auto", scale=scale,
                          window_size=window_size)
-    return cedalion.nirs.cw.conc2od(conc, geo3d, dpf)
+    return cedalion.nirs.cw.conc2od(conc, geo3d, dpf, wavelengths=od.wavelength.values)

@@ -8,7 +8,9 @@ import pytest
 import xarray as xr
 
 from cedalion import units
+import cedalion.data
 import cedalion.dataclasses as cdc
+import cedalion.nirs.cw
 import cedalion.sigproc.steps as steps
 
 
@@ -91,6 +93,57 @@ def test_collapse_channel_mask_requires_channel_dimension():
         match="must contain a channel dimension",
     ):
         steps._collapse_channel_mask(mask)
+
+
+def test_dpf_from_config():
+    """Turn DPFs from a dict or a list into a DataArray; keep None."""
+    assert steps.dpf_from_config(None, [760.0, 850.0]) is None
+
+    from_dict = steps.dpf_from_config({850.0: 5.0, 760.0: 6.0})
+    assert from_dict.dims == ("wavelength",)
+    assert from_dict.wavelength.values.tolist() == [850.0, 760.0]
+    assert from_dict.values.tolist() == [5.0, 6.0]
+
+    from_list = steps.dpf_from_config((6.0, 5.0), np.array([760.0, 850.0]))
+    assert from_list.wavelength.values.tolist() == [760.0, 850.0]
+    assert from_list.values.tolist() == [6.0, 5.0]
+
+
+@pytest.mark.parametrize(
+    "dpf, wavelengths, error, match",
+    [
+        ((6.0, 6.0), None, ValueError, "need wavelengths"),
+        ((6.0, 6.0, 6.0), [760.0, 850.0], ValueError, "3 DPF values for 2"),
+        (6.0, [760.0, 850.0], TypeError, "got float"),
+    ],
+)
+def test_dpf_from_config_rejects_invalid_input(dpf, wavelengths, error, match):
+    """Reject DPF lists without matching wavelengths and unsupported types."""
+    with pytest.raises(error, match=match):
+        steps.dpf_from_config(dpf, wavelengths)
+
+
+@pytest.mark.parametrize(
+    "dpf, conc_units",
+    [
+        (None, "micromolar * mm"),
+        ((6.0, 6.0), "micromolar"),
+        ({760.0: 6.0, 850.0: 6.0}, "micromolar"),
+    ],
+)
+def test_od2conc_adapter_converts_dpf(dpf, conc_units):
+    """Pass DPFs from the configuration to od2conc; skip pathlength without DPFs."""
+    rec =cedalion.data.get_snirf_test_data()[0]
+    od = cedalion.nirs.cw.int2od(rec["amp"])
+    ctx = steps.Context(rec=rec, sidecar={}, ts=od, step_name="conc")
+
+    steps.PREPROC_STEP_ADAPTERS["od2conc"](ctx, dpf=dpf)
+
+    assert rec["conc"].pint.units == units.Unit(conc_units)
+    expected = cedalion.nirs.cw.od2conc(
+        od, rec.geo3d, steps.dpf_from_config(dpf, od.wavelength.values)
+    )
+    xr.testing.assert_allclose(rec["conc"], expected)
 
 
 def test_snr_adapter_stores_metric_and_mask(monkeypatch):

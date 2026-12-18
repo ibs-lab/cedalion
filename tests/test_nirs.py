@@ -55,17 +55,35 @@ def test_od2int(ts):
     assert_allclose(ts, amp, rtol=1e-6, equal_nan=True)
 
 
-def test_od2conc2od():
+def _dpf(value, wavelengths):
+    """DPF of the same value at every wavelength; None for no pathlength correction."""
+    if value is None:
+        return None
+    return xr.DataArray(
+        [value] * len(wavelengths), dims="wavelength",
+        coords={"wavelength": list(wavelengths)},
+    )
+
+
+@pytest.mark.parametrize(
+    "dpf_value, conc_units",
+    [(None, "micromolar * mm"), (1, "micromolar"), (6, "micromolar")],
+)
+@pytest.mark.parametrize("wavelengths", [(760.0, 850.0), (700, 900), (810, 820)])
+def test_od2conc2od(dpf_value, conc_units, wavelengths):
     rec = cedalion.data.get_snirf_test_data()[0]
 
-    for wl1, wl2 in [(760.0, 850.0), (700, 900), (810, 820)]:
-        amp = rec["amp"].copy()
-        amp.wavelength.values[:] = [wl1, wl2]
+    amp = rec["amp"].assign_coords(wavelength=list(wavelengths))
 
-        dpf = xr.DataArray([6, 6], dims="wavelength", coords={"wavelength": [wl1, wl2]})
+    dpf = _dpf(dpf_value, wavelengths)
 
-        od1 = cedalion.nirs.cw.int2od(rec["amp"])
-        conc = cedalion.nirs.cw.od2conc(od1, rec.geo3d, dpf, "prahl")
+    od1 = cedalion.nirs.cw.int2od(amp)
+    conc = cedalion.nirs.cw.od2conc(od1, rec.geo3d, dpf, "prahl")
+    assert conc.pint.units == pint.Unit(conc_units)
+    
+    if dpf is None:
+        od2 = cedalion.nirs.cw.conc2od(conc, rec.geo3d, dpf, "prahl", wavelengths=wavelengths)
+    else:
         od2 = cedalion.nirs.cw.conc2od(conc, rec.geo3d, dpf, "prahl")
 
     assert od1.pint.units == od2.pint.units
@@ -75,6 +93,25 @@ def test_od2conc2od():
     assert_allclose(
         od1.transpose("channel", "wavelength", "time"),
         od2.transpose("channel", "wavelength", "time"),
+    )
+
+
+@pytest.mark.parametrize("dpf_value", [1, 6])
+def test_od2conc_without_dpf_is_concentration_times_pathlength(dpf_value):
+    """With dpf None, the result is the concentration times distance and DPF."""
+    rec = cedalion.data.get_snirf_test_data()[0]
+    od = cedalion.nirs.cw.int2od(rec["amp"])
+    dpf = _dpf(dpf_value, od.wavelength.values)
+
+    conc_pathlength = cedalion.nirs.cw.od2conc(od, rec.geo3d, None, "prahl")
+    conc = cedalion.nirs.cw.od2conc(od, rec.geo3d, dpf, "prahl")
+
+    dists = cedalion.nirs.channel_distances(od, rec.geo3d).pint.to("mm")
+    expected = (conc * dists * dpf_value).pint.to("micromolar * mm")
+    assert_allclose(
+        conc_pathlength.pint.dequantify().transpose("channel", "chromo", "time"),
+        expected.pint.dequantify().transpose("channel", "chromo", "time"),
+        rtol=1e-10,
     )
 
 
