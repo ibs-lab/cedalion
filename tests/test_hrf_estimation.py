@@ -127,8 +127,17 @@ def test_single_component_hrf():
         estimate_hrf_from_glm(betas, covariance, basis, trial_type="unknown")
 
 
-@pytest.mark.parametrize("ts_name", ["conc", "od_03"])
-def test_estimate_hrf_writes_netcdf(tmp_path, monkeypatch, ts_name):
+@pytest.mark.parametrize(
+    "ts_name, dpf, expected_dpf",
+    [
+        ("conc", None, None),
+        ("conc", (6.0, 5.0), None),
+        ("od_03", None, None),
+        ("od_03", (6.0, 5.0), {760: 6.0, 850: 5.0}),
+        ("od_03", {850: 5.0, 760: 6.0}, {850: 5.0, 760: 6.0}),
+    ],
+)
+def test_estimate_hrf_writes_netcdf(tmp_path, monkeypatch, ts_name, dpf, expected_dpf):
     """Fit a synthetic recording and serialize the resulting HRF."""
     rng = np.random.default_rng(42)
     recording = cdc.Recording()
@@ -193,6 +202,7 @@ def test_estimate_hrf_writes_netcdf(tmp_path, monkeypatch, ts_name):
         t_std="1 s",
         noise_model="ols",
         ts_name=ts_name,
+        dpf=dpf,
         trial_types=["motor"],
         drift_order=1,
         max_jobs=1,
@@ -217,7 +227,17 @@ def test_estimate_hrf_writes_netcdf(tmp_path, monkeypatch, ts_name):
         assert "ar_order_max" not in dataset.attrs
 
         if ts_name == "od_03":
-            assert dataset.attrs["od_to_conc_dpf"] == 1.0
+            if expected_dpf is None:
+                assert dataset.attrs["od_to_conc_dpf"] == "none"
+                assert "od_to_conc_dpf_wavelengths" not in dataset.attrs
+            else:
+                np.testing.assert_allclose(
+                    dataset.attrs["od_to_conc_dpf"], list(expected_dpf.values())
+                )
+                np.testing.assert_allclose(
+                    dataset.attrs["od_to_conc_dpf_wavelengths"],
+                    list(expected_dpf.keys()),
+                )
             assert dataset.attrs["od_to_conc_spectrum"] == "prahl"
         else:
             assert "od_to_conc_dpf" not in dataset.attrs
@@ -229,8 +249,12 @@ def test_estimate_hrf_writes_netcdf(tmp_path, monkeypatch, ts_name):
 
     assert len(conversion_calls) == (1 if ts_name == "od_03" else 0)
     if conversion_calls:
-        dpf, spectrum = conversion_calls[0]
-        np.testing.assert_allclose(dpf.values, [1.0, 1.0])
+        dpf_arg, spectrum = conversion_calls[0]
+        if expected_dpf is None:
+            assert dpf_arg is None
+        else:
+            assert dpf_arg.wavelength.values.tolist() == list(expected_dpf.keys())
+            np.testing.assert_allclose(dpf_arg.values, list(expected_dpf.values()))
         assert spectrum == "prahl"
 
 

@@ -5,10 +5,11 @@ from pathlib import Path
 import xarray as xr
 
 import cedalion.io
-import cedalion.models.glm as glm
 import cedalion.nirs
 import cedalion.nirs.cw
+from cedalion.models import glm
 from cedalion.physunits import parse_quantity
+from cedalion.sigproc.steps import dpf_from_config
 
 
 def estimate_hrf_from_glm(
@@ -83,6 +84,7 @@ def estimate_hrf(
     t_std: str,
     noise_model: str,
     ts_name: str = "conc",
+    dpf: dict[float, float] | tuple[float] | None = None,
     trial_types: list[str] | None = None,
     drift_order: int = 3,
     distance_threshold: str = "20 mm",
@@ -101,8 +103,13 @@ def estimate_hrf(
         t_std: Width parameter of the Gaussian basis functions.
         noise_model: Noise model passed to ``glm.fit``.
         ts_name: Name of a concentration or optical-density time series.
-            Optical density is converted to concentration using DPF 1.0
-            and the Prahl spectrum, matching preprocessing defaults.
+            Optical density is converted to concentration with ``dpf`` and the
+            Prahl spectrum.
+        dpf: DPFs for converting optical density, as in the ``od2conc``
+            preprocessing step: values keyed by wavelength, values in the order of
+            the time series' wavelengths, or None (the default) to skip the
+            pathlength correction. Without DPFs, the HRFs are concentration times
+            pathlength, in micromolar * mm. Ignored for concentration inputs.
         trial_types: Stimulus conditions to estimate. Defaults to all conditions.
         drift_order: Maximum order of the Legendre drift regressors.
         distance_threshold: Maximum source-detector distance for short channels.
@@ -129,11 +136,7 @@ def estimate_hrf(
                 "time series named 'od' or starting with 'od_'."
             )
 
-        dpf = xr.DataArray(
-            [1.0] * ts.sizes["wavelength"],
-            dims=("wavelength",),
-            coords={"wavelength": ts.wavelength.values},
-        )
+        dpf = dpf_from_config(dpf, ts.wavelength.values)
         ts = cedalion.nirs.cw.od2conc(ts, rec.geo3d, dpf, spectrum="prahl")
 
     available_conditions = list(rec.stim["trial_type"].unique())
@@ -236,7 +239,13 @@ def estimate_hrf(
         dataset.attrs["ar_order_max"] = ar_order
 
     if input_is_optical_density:
-        dataset.attrs["od_to_conc_dpf"] = 1.0
+        if dpf is None:
+            dataset.attrs["od_to_conc_dpf"] = "none"
+        else:
+            dataset.attrs["od_to_conc_dpf"] = dpf.values.astype(float)
+            dataset.attrs["od_to_conc_dpf_wavelengths"] = dpf.wavelength.values.astype(
+                float
+            )
         dataset.attrs["od_to_conc_spectrum"] = "prahl"
 
     output_path = Path(output_hrf)

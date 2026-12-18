@@ -4,6 +4,7 @@
 
 ### Additions and Changes
 
+- `od2conc`, `conc2od` and `beer_lambert` in `cedalion.nirs.cw` accept `dpf=None` to skip the pathlength correction. Concentrations are then given as concentration times pathlength (micromolar * mm). In this case `conc2od` takes the wavelengths from its new `wavelengths` argument. The `od2conc` step in `cedalion.sigproc.steps` now defaults to `dpf=None`. By [Meryem Yücel](https://github.com/mayucel).
 - Added `VoxelHeadModel` for voxel-based DOT image reconstruction, by [Nils Harmening](https://github.com/harmening). ([#155](https://github.com/ibs-lab/cedalion/pull/155))
 - Added pipeline step functions in `cedalion.dot.steps` and `cedalion.sigproc.steps`, GLM-based HRF estimation with uncertainty propagation (`cedalion.sigproc.hrf_estimation`), and global component regressors including spatially smoothed PCA, by [Reihaneh Taghizadegan](https://github.com/ReiGaan) and [Eike Middell](https://github.com/emiddell). ([#225](https://github.com/ibs-lab/cedalion/pull/225))
 - Added the parameter `spatial_normalization` to `ImageRecon` to normalize the spatial prior separately for brain and scalp (`'per_compartment'`), by [Nils Harmening](https://github.com/harmening). ([#182](https://github.com/ibs-lab/cedalion/pull/182))
