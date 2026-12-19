@@ -676,7 +676,7 @@ class TwoSurfaceHeadModel:
         k_spring: float = 1.0,
         k_anchor: float = 10.0,
         step_size: float = 0.1,
-        convergence_tol: cdt.QLength = 0.01 * cedalion.units.mm,
+        convergence_tol: cdt.QLength = 0.1 * cedalion.units.mm,
         initial_align_mode: str = "general",
     ) -> tuple[cdt.LabeledPoints, "SpringICPResult"]:
         """Align and project optodes onto the scalp using spring-relaxation ICP.
@@ -722,13 +722,13 @@ class TwoSurfaceHeadModel:
                 strongly.
             step_size: Fraction of the net force vector applied per
                 iteration.  Reduce if the relaxation is numerically unstable.
-            convergence_tol: Early-stop threshold: halt when the maximum
-                displacement of an optode within one iteration (force step plus
-                projection onto the scalp) falls below this length. If the
+            convergence_tol: Early-stop threshold: halt when the largest
+                tangential force over all points, evaluated at the positions
+                projected onto the scalp, falls below this value. A step moves
+                each point by ``step_size`` times its force, so the force has
+                the units of the scalp and the tolerance is a length. If the
                 scalp is in voxel space, the tolerance is converted to voxels
-                using the largest voxel edge length of ``t_ijk2ras``. The
-                displacement scales with ``step_size``, so a smaller
-                ``step_size`` stops farther from the equilibrium.
+                using the largest voxel edge length of ``t_ijk2ras``.
             initial_align_mode: Global alignment method applied before
                 relaxation.  One of ``"general"`` (12-DOF full affine),
                 ``"trans_rot_isoscale"`` (7-DOF), ``"trans_rot"`` (6-DOF),

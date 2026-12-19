@@ -28,6 +28,7 @@
 - Surfaces of non-watertight segmentations (e.g. heads with a cut-off neck) had inward normals, which made the forward model launch photons out of the head, by [Alexander von Lühmann](https://github.com/avolu) and [Nils Harmening](https://github.com/harmening). ([#212](https://github.com/ibs-lab/cedalion/pull/212))
 - `read_segmentation_masks` now raises an error for masks with differing affines, and `apply_transform` no longer corrupts the `units` attribute of dequantified points, by [Alexander von Lühmann](https://github.com/avolu) and [Nils Harmening](https://github.com/harmening). ([#215](https://github.com/ibs-lab/cedalion/pull/215))
 - `TwoSurfaceHeadModel` landmarks no longer lose their units on a save/load round-trip, by [Nils Harmening](https://github.com/harmening). ([#229](https://github.com/ibs-lab/cedalion/pull/229))
+- `register_optodes_spring_icp` and `align_and_relax_to_scalp` stop when the largest tangential force falls below `convergence_tol` (new default 0.1 mm), so the stopping point no longer depends on `step_size`; `SpringICPResult.max_tangential_force_per_iter` reports this force per iteration. `register_icp` updates its closest-point correspondences in every iteration and takes a `seed` argument, by [Nils Harmening](https://github.com/harmening). ([#230](https://github.com/ibs-lab/cedalion/issues/230), [#231](https://github.com/ibs-lab/cedalion/issues/231))
 
 
 ## Version 26.8.0-rc1 
