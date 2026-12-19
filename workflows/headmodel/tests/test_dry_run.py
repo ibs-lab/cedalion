@@ -91,9 +91,9 @@ def test_statements_follow_mrisegmentation_v1_2_1(tmp_path):
     assert "check_segmentation('classes'," in output
 
 
-def landmarks_inputs(output):
-    """Input paths of the first landmarks job in the printed DAG."""
-    block = output.split("rule landmarks:", 1)[1]
+def rule_inputs(output, rule):
+    """Input paths of the first job of a rule in the printed DAG."""
+    block = output.split(f"rule {rule}:", 1)[1]
     line = next(line for line in block.splitlines() if "input:" in line)
     return line.split("input:", 1)[1].strip().split(", ")
 
@@ -117,9 +117,31 @@ def test_shipped_files_keep_their_path(tmp_path):
         outputs.append(result.stdout + result.stderr)
         assert result.returncode == 0, outputs[-1]
     shipped = WORKFLOW_ROOT / "resources" / "fiducials" / "icbm152.mrk.json"
-    first, second = (landmarks_inputs(output) for output in outputs)
+    first, second = (rule_inputs(output, "landmarks") for output in outputs)
     assert shipped.resolve().as_posix() in first
     assert second == first
+
+
+def test_deformation_fields_go_to_their_rules(tmp_path):
+    """Rule landmarks reads the y_ field, rule headmodel the iy_ field.
+
+    y_ maps MNI152 to the image, iy_ the image to MNI152. The sample of .test uses
+    the default mni_from deformation.
+    """
+    test = WORKFLOW_ROOT / ".test"
+    result = subprocess.run(
+        ["snakemake", "-s", str(SNAKEFILE), "-n", "--directory", str(tmp_path),
+         "--configfile", str(test / "config" / "config.yaml"), "--config",
+         f"samples={test / 'config' / 'samples.yaml'}",
+         f"input_dir={test / 'data'}", f"results_dir={tmp_path / 'results'}"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    landmarks = [Path(p).name for p in rule_inputs(output, "landmarks")]
+    headmodel = [Path(p).name for p in rule_inputs(output, "headmodel")]
+    assert "y_tiny.nii" in landmarks and "iy_tiny.nii" not in landmarks
+    assert "iy_tiny.nii" in headmodel and "y_tiny.nii" not in headmodel
 
 
 def test_shipped_sheet_from_another_folder(tmp_path):
