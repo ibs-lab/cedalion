@@ -1,0 +1,70 @@
+# Settings of the head model workflow (Snakefile), and the defaults of every key
+# that another config leaves out: --configfile, --config, or the config of a
+# workflow that imports this one as a module.
+#   snakemake --config results_dir=/data/headmodels input_dir=/data/raw
+# Relative paths in another config start in the working directory; the defaults
+# of samples and fiducials_mni152 here are files of workflows/headmodel.
+
+# Sample sheet (YAML, see samples.yaml) and where relative image paths start.
+samples: config/samples.yaml
+input_dir: .
+
+# Per sample: <results_dir>/<sample>/ holds the MATLAB outputs,
+# <results_dir>/<sample>/headmodel/ the head model folder, .../qc/ the checks.
+results_dir: results
+
+container:
+  # docker | apptainer | none (mriseg on the PATH of the host)
+  engine: docker
+  image: ghcr.io/harmening/mrisegmentation:v1.2.1
+  apptainer_image: docker://ghcr.io/harmening/mrisegmentation:v1.2.1
+  # docker only: host (run as the calling user, so output files are yours;
+  # with rootless Podman or Docker that is root in the container), root, or
+  # "uid:gid"
+  user: host
+  # appended to docker run / apptainer exec
+  extra_args: ""
+
+# Tissue probability map of SPM's segmentation: eTPM (pipeline default), TPM
+# (SPM12's own) or a path to a 6-class map. Per sample: key tpm.
+spm_tpm: eTPM
+
+# Vertex counts of the scalp surface mesh and of the CAT12 cortex surface
+# (mask_brain.obj, about half per hemisphere); maximal tetrahedron volume of the
+# volume mesh.
+num_vertices: 15000
+cortex_vertices: 25000
+maxvoxelvolume: 2
+volume_meshes: true
+
+# Inflated cortex (spm_mesh_inflate per hemisphere) for the manifest.
+inflate: true
+
+# CAT12 cortex surface used as mask_brain.obj: pial, mid or white. pial matches
+# the FreeSurfer pial surface of cedalion's current default head models.
+brain_surface: pial
+
+# Cortical atlas of parcels.json; label_subject_and_write_json of the image
+# supports only Schaefer17_600.
+atlas: Schaefer17_600
+
+# ATRA (prepare: atra) is in no image; give the folder of an ATRA installation.
+atra_home: null
+
+# Defaults of the per-sample keys mni_from and ras_crs (see samples.yaml);
+# ras_crs null keeps the name cedalion derives from the NIfTI header.
+mni_from: deformation
+ras_crs: null
+
+# MNI152 fiducials, mapped into every image with SPM's y_ deformation as the
+# estimate (<results_dir>/<sample>/fiducials_estimate.mrk.json); samples with
+# fiducials: estimate build their landmarks from it.
+fiducials_mni152: resources/fiducials/icbm152.mrk.json
+# A fiducial farther than this from the scalp stops the landmarks rule.
+max_snap_mm: 20
+# qc warns when a fiducial lies farther than this from its estimate.
+max_estimate_distance_mm: 20
+
+resources:
+  threads: 1
+  mem_mb: 16000

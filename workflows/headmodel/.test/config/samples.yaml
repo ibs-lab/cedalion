@@ -1,0 +1,6 @@
+# One sample whose landmarks come from SPM's y_ estimate of the fiducials.
+samples:
+  tiny:
+    t1: t1.nii.gz
+    t1_sha256: 4b2233d05db7c45079fcb12034cc8af03183950362234a6a56efca66bcb3257a
+    fiducials: estimate
