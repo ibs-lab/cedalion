@@ -1320,9 +1320,10 @@ def _vertex_mni152(
             ``"mni152"`` the image RAS is MNI152 (ICBM-152 templates);
             ``"mni305"`` the image RAS is MNI305 (Colin27), mapped with
             :data:`cedalion.dot.utils.mni305_to_mni152`;
-            ``"deformation"`` SPM's ``iy_`` field of the segmentation is sampled at
-            the positions. It lands in the template space of SPM's tissue
-            probability map, not in the RAS of a particular MNI152 template.
+            ``"deformation"`` the ``iy_`` deformation field of the segmentation is
+            sampled at the positions. With the MRIsegmentation image it lands in
+            the template space of SPM's tissue probability map, not in the RAS of
+            a particular MNI152 template.
         deformation: The ``iy_`` field, required for ``"deformation"``.
 
     Returns:
@@ -1481,17 +1482,17 @@ def make_landmarks(
 ):
     """Build the 10-10 landmarks on the scalp surface of an MRIsegmentation run.
 
-    SPM's ``y_`` deformation maps the MNI152 fiducials into the image; this
-    estimate is written unsnapped to ``fiducials_estimate``. The fiducials Nz, Iz,
-    LPA and RPA come from the markup file ``fiducials``, or from the estimate
-    without it. They are snapped onto the scalp, then :class:`LandmarksBuilder1010`
-    builds the 10-10 system.
+    The ``y_`` deformation field of the segmentation maps the MNI152 fiducials
+    into the image; this estimate is written unsnapped to ``fiducials_estimate``.
+    The fiducials Nz, Iz, LPA and RPA come from the markup file ``fiducials``, or
+    from the estimate without it. They are snapped onto the scalp, then
+    :class:`LandmarksBuilder1010` builds the 10-10 system.
 
     Args:
         scalp_surface: ``mask_scalp.obj`` (1-based voxel indices of ``reference``).
         reference: NIfTI on the grid of the surface (e.g. ``mask_gray.nii``).
         fiducials_mni152: Markup file of the fiducials in MNI152.
-        mni152_to_native: SPM's ``y_`` field of the segmentation.
+        mni152_to_native: The ``y_`` deformation field of the segmentation.
         fiducials_estimate: Output markup file of the estimate in the RAS of the
             image.
         landmarks: Output markup file of the landmarks in the RAS of the image.
@@ -1589,10 +1590,12 @@ def make_head_model(
         name: Name of the head model.
         mni_from: ``mni152`` (the image RAS is MNI152), ``mni305`` (the image RAS
             is MNI305, mapped with :data:`cedalion.dot.utils.mni305_to_mni152`) or
-            ``deformation`` (SPM's ``iy_`` field sampled at the vertices).
+            ``deformation`` (the ``iy_`` deformation field of the segmentation
+            sampled at the vertices).
         ras_crs: Name of the RAS coordinate system in the manifest; None keeps the
             name cedalion derives from the NIfTI header.
-        mni_deformation: SPM's ``iy_`` field, required for ``deformation``.
+        mni_deformation: The ``iy_`` deformation field of the segmentation,
+            required for ``deformation``.
         inflated_surface: Inflated cortex OBJ in the vertex order of the brain
             surface, or None.
 
@@ -1679,7 +1682,7 @@ def head_model_qc(
 
     The report lists grid and affine, voxels per tissue, topology of scalp and
     brain surface, parcels without a vertex, parcel vertices without a voxel, the
-    source of the fiducials, their snap distance and distance to SPM's estimate,
+    source of the fiducials, their snap distance and distance to their estimate,
     and the landmark count. Warnings come for a scalp with handles (Euler number
     below 2): markers or other objects next to the head end up in the scalp and
     break the landmark construction. They come for fiducials that are only the
@@ -1748,8 +1751,8 @@ def head_model_qc(
         report["warnings"].append(message)
     if fiducials["source"] == "estimate":
         report["warnings"].append(
-            f"{manifest}: the fiducials are SPM's estimate; pick them on the scalp "
-            "and give the file as fiducials in the sample sheet."
+            f"{manifest}: the fiducials are the estimate from the MNI152 fiducials; "
+            "pick them on the scalp and give the file as fiducials in the sample sheet."
         )
     far = {lb: d for lb, d in fiducials["estimate_distance_mm"].items()
            if d > max_estimate_distance_mm}

@@ -10,8 +10,9 @@ HEADMODEL_DIR = f"{SAMPLE_DIR}/headmodel"
 rule landmarks:
     """10-10 landmarks on mask_scalp.obj from four fiducials snapped to the scalp.
 
-    The MNI152 fiducials mapped through SPM's y_ are written as the estimate; the
-    landmarks come from the sample's fiducials file, or from the estimate.
+    The MNI152 fiducials mapped through the y_ deformation field of the
+    segmentation are written as the estimate; the landmarks come from the sample's
+    fiducials file, or from the estimate.
     """
     input:
         scalp_surface=f"{SAMPLE_DIR}/mask_scalp.obj",

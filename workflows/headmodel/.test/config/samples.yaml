@@ -1,4 +1,5 @@
-# One sample whose landmarks come from SPM's y_ estimate of the fiducials.
+# One sample whose landmarks come from the estimate of the fiducials through the
+# y_ deformation field of the segmentation.
 samples:
   tiny:
     t1: t1.nii.gz

@@ -78,8 +78,9 @@ the entries shipped with the workflow, with the SHA256 of each MNI download.
   positions;
 - `mni305`: the image is in MNI305 space (Colin27), the coordinates go through
   `cedalion.dot.utils.mni305_to_mni152`;
-- `deformation`: individual heads, the coordinates come from SPM's `iy_` field and
-  so lie in the space of SPM's template.
+- `deformation`: individual heads, the coordinates come from the `iy_` deformation
+  field of the segmentation and so lie in its template space; with the
+  MRIsegmentation image that is the space of SPM's template.
 
 Config `brain_surface` chooses the CAT12 cortex surface of `mask_brain.obj`:
 `pial` (default), `mid` or `white`. `pial` matches the FreeSurfer pial surface
@@ -93,11 +94,12 @@ that value.
 
 Each sample needs `fiducials`: a markup file with Nz, Iz, LPA and RPA in the RAS of
 the image, or `estimate`. The rule `landmarks` maps the MNI152 fiducials of config
-`fiducials_mni152` into every image with SPM's `y_` field and writes them to
-`<results_dir>/<sample>/fiducials_estimate.mrk.json`; with `estimate` it builds
-the landmarks from them. `qc/qc.json` gives the distance of each fiducial to its
-estimate. It warns when the fiducials are only the estimate, and when one lies
-farther than config `max_estimate_distance_mm` from it, as swapped fiducials do.
+`fiducials_mni152` into every image with the `y_` deformation field of the
+segmentation. It writes them to `<results_dir>/<sample>/fiducials_estimate.mrk.json`;
+with `estimate` it builds the landmarks from them. `qc/qc.json` gives the distance
+of each fiducial to its estimate. It warns when the fiducials are only the estimate,
+and when one lies farther than config `max_estimate_distance_mm` from it, as swapped
+fiducials do.
 For a new head:
 
 1. Build once with `fiducials: estimate`.

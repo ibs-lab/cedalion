@@ -1821,7 +1821,7 @@ def test_head_model_qc_warns_on_estimate_and_far_fiducials(mriseg_run, tmp_path)
 
     steps.make_landmarks(**_landmark_args(folder, out, report_dir=folder),
                          fiducials=None)
-    with pytest.warns(UserWarning, match="estimate; pick them"):
+    with pytest.warns(UserWarning, match="estimate from the MNI152 fiducials; pick"):
         steps.head_model_qc(*args)
     qc = json.loads((tmp_path / "qc.json").read_text())
     assert qc["fiducial_source"] == "estimate"

@@ -14,8 +14,9 @@
 #   ras_crs                name of the RAS coordinate system in the manifest
 #   fiducials              required: markup file with Nz, Iz, LPA, RPA in the
 #                          RAS of the image, or estimate: the MNI152 fiducials
-#                          of config fiducials_mni152 mapped through SPM's y_
-#                          (see README.md for picking them from there)
+#                          of config fiducials_mni152 mapped through the y_
+#                          deformation field of the segmentation (see
+#                          README.md for picking them from there)
 # Relative paths of fiducials and tpm start in workflows/headmodel in this sheet,
 # in the working directory in a sheet of your own.
 

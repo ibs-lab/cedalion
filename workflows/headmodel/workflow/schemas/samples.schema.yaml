@@ -59,7 +59,8 @@ $defs:
       fiducials:
         description: >-
           markup file with Nz, Iz, LPA and RPA in the RAS of the image, or
-          estimate (SPM's y_ estimate)
+          estimate (the MNI152 fiducials mapped through the y_ deformation
+          field of the segmentation)
         type: string
         minLength: 1
     required: [t1, fiducials]
