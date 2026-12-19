@@ -180,6 +180,6 @@ def test_imported_as_module(tmp_path):
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert "rule headmodel_spm_segment:" in output
-    assert str(tmp_path / "fiducials" / "sub-01.mrk.json") in output
+    assert (tmp_path / "fiducials" / "sub-01.mrk.json").as_posix() in output
     shipped = WORKFLOW_ROOT / "resources" / "fiducials" / "icbm152.mrk.json"
     assert shipped.as_posix() in output
