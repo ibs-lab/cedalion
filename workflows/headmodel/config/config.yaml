@@ -32,7 +32,7 @@ spm_tpm: eTPM
 # Vertex counts of the scalp surface mesh and of the CAT12 cortex surface
 # (mask_brain.obj, about half per hemisphere); maximal tetrahedron volume of the
 # volume mesh.
-num_vertices: 15000
+num_scalp_vertices: 15000
 cortex_vertices: 25000
 maxvoxelvolume: 2
 volume_meshes: true

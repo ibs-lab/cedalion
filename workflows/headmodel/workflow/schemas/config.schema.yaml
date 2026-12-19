@@ -39,7 +39,7 @@ properties:
   spm_tpm:
     description: eTPM, TPM or a path to a 6-class map
     type: string
-  num_vertices:
+  num_scalp_vertices:
     type: integer
     minimum: 1
   cortex_vertices:
@@ -87,7 +87,7 @@ required:
   - results_dir
   - container
   - spm_tpm
-  - num_vertices
+  - num_scalp_vertices
   - cortex_vertices
   - maxvoxelvolume
   - volume_meshes

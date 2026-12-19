@@ -280,7 +280,7 @@ ATLAS = config["atlas"]
 BRAIN_SURFACE = config["brain_surface"]
 CAT12 = "fullfile(pwd, 'fieldtrip', 'external', 'spm12', 'toolbox', 'cat12')"
 
-SCALP_VERTICES = int(config["num_vertices"])
+SCALP_VERTICES = int(config["num_scalp_vertices"])
 CORTEX_VERTICES = int(config["cortex_vertices"])
 MAX_VOXEL_VOLUME = config["maxvoxelvolume"]
 MAX_VOXEL_VOLUME = (str(int(MAX_VOXEL_VOLUME)) if float(MAX_VOXEL_VOLUME).is_integer()
