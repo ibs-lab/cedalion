@@ -1,5 +1,5 @@
 # Image rules: staging, preparation and the MATLAB steps of
-# start_segmentation_cedalion.m (MRIsegmentation v1.2.1), one statement per rule.
+# start_segmentation_cedalion.m (MRIsegmentation v1.2.2), one statement per rule.
 
 
 # ---------------------------------------------------------------------------
@@ -274,13 +274,14 @@ rule cat12:
 
 
 rule parcellation:
-    """Parcels of config atlas on the CAT12 cortex surface brain_surface."""
+    """Parcels of config atlas on the CAT12 surface brain_surface; inflated cortex."""
     input:
         img=lambda wc: image(wc.sample),
         surfaces=lambda wc: [p.format(sample=wc.sample, base=base(wc.sample))
                              for p in CAT_SURFACES],
     output:
         brain=f"{SAMPLE_DIR}/mask_brain.obj",
+        inflated=f"{SAMPLE_DIR}/cortex_inflated.obj",
         parcels=f"{SAMPLE_DIR}/parcels.json",
     log:
         f"{LOG_DIR}/parcellation.log",
@@ -298,60 +299,3 @@ rule parcellation:
         mem_mb=MEM_MB,
     shell:
         mriseg_shell()
-
-
-# ---------------------------------------------------------------------------
-# Inflated cortex: split per hemisphere (host), spm_mesh_inflate (image), join
-# ---------------------------------------------------------------------------
-rule inflate_split:
-    input:
-        brain_obj=f"{SAMPLE_DIR}/mask_brain.obj",
-        parcels=f"{SAMPLE_DIR}/parcels.json",
-        reference=f"{SAMPLE_DIR}/mask_gray.nii",
-    output:
-        lh=f"{SAMPLE_DIR}/inflate/lh.brain.gii",
-        rh=f"{SAMPLE_DIR}/inflate/rh.brain.gii",
-        split=f"{SAMPLE_DIR}/inflate/split.json",
-    log:
-        f"{LOG_DIR}/inflate_split.log",
-    conda:
-        HOST_ENV
-    script:
-        "../scripts/inflate_surfaces.py"
-
-
-rule inflate:
-    """spm_mesh_inflate per hemisphere; keeps vertex count and order."""
-    input:
-        lh=f"{SAMPLE_DIR}/inflate/lh.brain.gii",
-        rh=f"{SAMPLE_DIR}/inflate/rh.brain.gii",
-    output:
-        lh=f"{SAMPLE_DIR}/inflate/lh.inflated.gii",
-        rh=f"{SAMPLE_DIR}/inflate/rh.inflated.gii",
-    log:
-        f"{LOG_DIR}/inflate.log",
-    params:
-        cmd=lambda wc, input, output: " ".join(
-            f"g = spm_mesh_inflate(gifti({matlab_str(i)})); save(g, {matlab_str(o)});"
-            for i, o in ((input.lh, output.lh), (input.rh, output.rh))
-        ),
-    threads: THREADS
-    resources:
-        mem_mb=MEM_MB,
-    shell:
-        mriseg_shell()
-
-
-rule inflate_join:
-    input:
-        lh=f"{SAMPLE_DIR}/inflate/lh.inflated.gii",
-        rh=f"{SAMPLE_DIR}/inflate/rh.inflated.gii",
-        split=f"{SAMPLE_DIR}/inflate/split.json",
-    output:
-        inflated=f"{SAMPLE_DIR}/cortex_inflated.obj",
-    log:
-        f"{LOG_DIR}/inflate_join.log",
-    conda:
-        HOST_ENV
-    script:
-        "../scripts/inflate_surfaces.py"

@@ -3,7 +3,7 @@
 A Snakemake workflow that turns a T1 (and an optional T2) into a head model folder
 for `cedalion.dot.TwoSurfaceHeadModel.from_manifest`. The MATLAB steps run in the
 license-free image of [MRIsegmentation](https://github.com/harmening/MRIsegmentation)
-(`ghcr.io/harmening/mrisegmentation:v1.2.1`), one `mriseg "<statement>"` call per
+(`ghcr.io/harmening/mrisegmentation:v1.2.2`), one `mriseg "<statement>"` call per
 rule.
 
 ## Layout
@@ -12,8 +12,8 @@ rule.
 workflow/Snakefile      targets all and segmentation
 workflow/rules/         common.smk (samples, paths, container runner),
                         segmentation.smk (image rules), headmodel.smk (cedalion rules)
-workflow/scripts/       host scripts: stage_image.py, prepare_images.py,
-                        inflate_surfaces.py (numpy and nibabel only)
+workflow/scripts/       host scripts: stage_image.py, prepare_images.py
+                        (numpy and nibabel only)
 workflow/schemas/       JSON schemas of config.yaml and samples.yaml
 workflow/envs/host.yaml conda environment of the host scripts (--use-conda)
 workflow/profiles/default/
@@ -84,7 +84,8 @@ the entries shipped with the workflow, with the SHA256 of each MNI download.
 
 Config `brain_surface` chooses the CAT12 cortex surface of `mask_brain.obj`:
 `pial` (default), `mid` or `white`. `pial` matches the FreeSurfer pial surface
-of cedalion's current default head models.
+of cedalion's current default head models. `cortex_inflated.obj` is the inflated
+white surface with the vertex order of `mask_brain.obj`, whatever `brain_surface` is.
 
 The parcels come from config `atlas`. The image's `label_subject_and_write_json.m`
 hard-codes `Schaefer17_600` and takes no atlas argument, so the schema allows only
@@ -135,8 +136,7 @@ For a new head:
 | `remove_background`, `atra` (and `_with_t2`) | image | optional, `<name>_head`, `<name>_RAS` |
 | `spm_segment`, `tissue_masks` | image | SPM segmentation, deformations, masks |
 | `surface_meshes`, `volume_meshes` | image | scalp surface, tetrahedral mesh |
-| `cat12`, `parcellation` | image | `mask_brain.obj`, `parcels.json` |
-| `inflate_split`, `inflate`, `inflate_join` | host, image, host | `cortex_inflated.obj` |
+| `cat12`, `parcellation` | image | `mask_brain.obj`, `cortex_inflated.obj`, `parcels.json` |
 | `landmarks` | cedalion | `fiducials_estimate.mrk.json`, `landmarks.mrk.json` on the scalp |
 | `headmodel` | cedalion | `headmodel/` with `headmodel_manifest.json` |
 | `qc` | cedalion | `qc/qc.json` |
@@ -157,9 +157,9 @@ environment. It also reports that those three rules have no log, because
 A job reruns when an input is newer than its outputs, when its recorded params
 changed (`cortex_vertices`, the TPM, `erase`, `resample_mm`) or when its set of
 inputs changed (`workflow/profiles/default`). Switching the container engine
-reruns nothing. Force a rerun with `-R <rule>`. Results built before these params
-were recorded rerun `spm_segment` and `parcellation` once; `snakemake --touch`
-records the params without running anything.
+or the image reruns nothing. Force a rerun with `-R <rule>`. Results built before
+these params were recorded rerun `spm_segment` and `parcellation` once;
+`snakemake --touch` records the params without running anything.
 
 The schemas in `workflow/schemas/` check the config and the sample sheet when
 the workflow starts. `common.smk` checks what a schema can't: the SHA256 digests
@@ -179,8 +179,8 @@ tests too. The dry-run tests skip when Snakemake is not installed.
 ## Output
 
 `<results_dir>/<sample>/headmodel/` holds the masks, `mask_scalp.obj`,
-`mask_brain.obj`, `cortex_inflated.obj` (with `inflate: true`),
-`landmarks.mrk.json`, `brain_vertex_coordinates.csv`, `parcel_colors.json`,
+`mask_brain.obj`, `cortex_inflated.obj`, `landmarks.mrk.json`,
+`brain_vertex_coordinates.csv`, `parcel_colors.json`,
 `voxel_to_vertex_brain.mtx.gz` and the manifest. Load it with
 
 ```python

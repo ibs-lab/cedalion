@@ -1,4 +1,4 @@
-# Host scripts of the segmentation target (stage, prepare, inflate split/join).
+# Host scripts of the segmentation target (stage, prepare).
 channels:
   - conda-forge
   - nodefaults

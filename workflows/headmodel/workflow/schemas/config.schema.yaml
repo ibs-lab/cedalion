@@ -50,8 +50,6 @@ properties:
     exclusiveMinimum: 0
   volume_meshes:
     $ref: "#/$defs/switch"
-  inflate:
-    $ref: "#/$defs/switch"
   brain_surface:
     enum: [pial, mid, white]
   atlas:
@@ -91,7 +89,6 @@ required:
   - cortex_vertices
   - maxvoxelvolume
   - volume_meshes
-  - inflate
   - brain_surface
   - atlas
   - mni_from

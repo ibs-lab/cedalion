@@ -37,14 +37,12 @@ rule headmodel:
         masks=lambda wc: masks(wc.sample),
         scalp_surface=f"{SAMPLE_DIR}/mask_scalp.obj",
         brain_surface=f"{SAMPLE_DIR}/mask_brain.obj",
+        inflated_surface=f"{SAMPLE_DIR}/cortex_inflated.obj",
         parcels=f"{SAMPLE_DIR}/parcels.json",
         landmarks=f"{HEADMODEL_DIR}/landmarks.mrk.json",
         mni_deformation=lambda wc: (
             [f"{RESULTS_DIR}/{wc.sample}/iy_{base(wc.sample)}.nii"]
             if SAMPLES[wc.sample]["mni_from"] == "deformation" else []
-        ),
-        inflated_surface=lambda wc: (
-            [f"{RESULTS_DIR}/{wc.sample}/cortex_inflated.obj"] if flag(config["inflate"]) else []
         ),
     output:
         [f"{HEADMODEL_DIR}/mask_{t}.nii" for t in TISSUES],

@@ -16,8 +16,8 @@ results_dir: results
 container:
   # docker | apptainer | none (mriseg on the PATH of the host)
   engine: docker
-  image: ghcr.io/harmening/mrisegmentation:v1.2.1
-  apptainer_image: docker://ghcr.io/harmening/mrisegmentation:v1.2.1
+  image: ghcr.io/harmening/mrisegmentation:v1.2.2
+  apptainer_image: docker://ghcr.io/harmening/mrisegmentation:v1.2.2
   # docker only: host (run as the calling user, so output files are yours;
   # with rootless Podman or Docker that is root in the container), root, or
   # "uid:gid"
@@ -37,11 +37,9 @@ cortex_vertices: 25000
 maxvoxelvolume: 2
 volume_meshes: true
 
-# Inflated cortex (spm_mesh_inflate per hemisphere) for the manifest.
-inflate: true
-
 # CAT12 cortex surface used as mask_brain.obj: pial, mid or white. pial matches
-# the FreeSurfer pial surface of cedalion's current default head models.
+# the FreeSurfer pial surface of cedalion's current default head models. The
+# inflated cortex always comes from the white surface.
 brain_surface: pial
 
 # Cortical atlas of parcels.json; label_subject_and_write_json of the image

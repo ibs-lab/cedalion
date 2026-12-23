@@ -302,14 +302,13 @@ def segmentation_targets(sample):
     targets = masks(sample) + [
         f"{d}/mask_scalp.obj",
         f"{d}/mask_brain.obj",
+        f"{d}/cortex_inflated.obj",
         f"{d}/parcels.json",
         f"{d}/y_{base(sample)}.nii",
         f"{d}/iy_{base(sample)}.nii",
     ]
     if flag(config["volume_meshes"]):
         targets.append(f"{d}/mesh6_maxvox{MAX_VOXEL_VOLUME}.msh")
-    if flag(config["inflate"]):
-        targets.append(f"{d}/cortex_inflated.obj")
     return targets
 
 
