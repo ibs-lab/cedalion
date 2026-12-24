@@ -1,5 +1,4 @@
 import json
-import os
 
 import nibabel as nib
 import numpy as np
@@ -1627,6 +1626,19 @@ def _build_head_model(folder, out, fiducials=None, **kwargs):
     steps.make_head_model(**args)
 
 
+def _with_handle(mesh):
+    """The mesh with a tube between two faces of the lower back, as one handle."""
+    faces = [int(np.argmin(np.linalg.norm(mesh.triangles_center - p, axis=1)))
+             for p in ([-3, -14, -13], [3, -14, -13])]
+    (a, b, c), second = mesh.faces[faces[0]], mesh.faces[faces[1]]
+    # the second hole runs the other way round, starting at the closest corner
+    start = int(np.argmin(np.linalg.norm(
+        mesh.vertices[second] - mesh.vertices[a], axis=1)))
+    d, f, e = np.roll(second, -start)
+    tube = [[a, b, e], [a, e, d], [b, c, f], [b, f, e], [c, a, d], [c, d, f]]
+    return mesh.vertices, np.vstack([np.delete(mesh.faces, faces, axis=0), tube])
+
+
 def _deformation_field(path, affine, shape, function):
     ijk = np.stack(np.meshgrid(*[np.arange(n) for n in shape], indexing="ij"), -1)
     world = nib.affines.apply_affine(affine, ijk)
@@ -1643,6 +1655,7 @@ def test_make_landmarks_on_sphere(mriseg_run, tmp_path):
     report = json.loads((out / "fiducials.json").read_text())
     assert report["landmarks"] == 73
     assert report["source"] == "file"
+    assert report["warnings"] == []
     for distance in report["snap_distance_mm"].values():
         assert distance == pytest.approx(2.0, abs=0.1)
     points = read_mrk_json(str(out / "landmarks.mrk.json"), crs="ras")
@@ -1671,9 +1684,11 @@ def test_make_landmarks_writes_estimate_and_builds_from_it(mriseg_run, tmp_path)
         assert distance == pytest.approx(1.0, abs=1e-4)
     assert report["snap_distance_mm"]["Nz"] == pytest.approx(2.0, abs=0.1)
 
-    steps.make_landmarks(**_landmark_args(folder, tmp_path, "y_shift.nii"),
-                         fiducials=[])
+    with pytest.warns(UserWarning, match="estimate from the MNI152 fiducials; pick"):
+        steps.make_landmarks(**_landmark_args(folder, tmp_path, "y_shift.nii"),
+                             fiducials=[])
     report = json.loads((tmp_path / "fiducials.json").read_text())
+    assert len(report["warnings"]) == 1
     assert report["source"] == "estimate" and report["landmarks"] == 73
     assert report["estimate_distance_mm"] == dict.fromkeys(steps.FIDUCIALS, 0.0)
     assert report["snap_distance_mm"]["Nz"] == pytest.approx(3.0, abs=0.1)
@@ -1694,7 +1709,37 @@ def test_make_landmarks_rejects_bad_fiducials(mriseg_run, tmp_path):
         steps.make_landmarks(**args, fiducials=str(tmp_path / "three.mrk.json"))
 
 
-def test_make_head_model_and_qc(mriseg_run, tmp_path, monkeypatch):
+def test_make_landmarks_warns_on_scalp_with_handle(mriseg_run, tmp_path):
+    """A ring through the back of the head adds one handle to the scalp."""
+    folder, _, _ = mriseg_run
+    scalp = trimesh.creation.icosphere(subdivisions=4, radius=19.5)
+    _write_obj(folder / "mask_scalp.obj", *_with_handle(scalp))
+    with pytest.warns(UserWarning, match="1 handle.*see `erase`"):
+        steps.make_landmarks(**_landmark_args(folder, tmp_path),
+                             fiducials=str(folder / "fiducials.mrk.json"))
+    report = json.loads((tmp_path / "fiducials.json").read_text())
+    assert len(report["warnings"]) == 1
+
+
+def test_make_landmarks_warns_on_far_fiducials(mriseg_run, tmp_path):
+    """LPA and RPA swapped lie 2 r = 43 mm from their estimate; above 20 mm warns."""
+    folder, _, _ = mriseg_run
+    r = 21.5
+    _write_markups(tmp_path / "swapped.mrk.json", {
+        "Nz": [0, r, 0], "Iz": [0, -r, 0], "LPA": [r, 0, 0], "RPA": [-r, 0, 0]})
+    args = dict(**_landmark_args(folder, tmp_path),
+                fiducials=str(tmp_path / "swapped.mrk.json"))
+    with pytest.warns(UserWarning, match=r"LPA 43.0 mm, RPA 43.0 mm"):
+        steps.make_landmarks(**args)
+    report = json.loads((tmp_path / "fiducials.json").read_text())
+    assert report["estimate_distance_mm"]["LPA"] == pytest.approx(2 * r)
+    assert report["estimate_distance_mm"]["Nz"] == pytest.approx(0, abs=1e-4)
+    assert len(report["warnings"]) == 1
+    steps.make_landmarks(**args, max_estimate_distance_mm=45.0)
+    assert json.loads((tmp_path / "fiducials.json").read_text())["warnings"] == []
+
+
+def test_make_head_model(mriseg_run, tmp_path, monkeypatch):
     folder, brain, labels = mriseg_run
     out = tmp_path / "hm"
     out.mkdir()
@@ -1722,24 +1767,6 @@ def test_make_head_model_and_qc(mriseg_run, tmp_path, monkeypatch):
     assert head.brain.nvertices == len(brain.vertices)
     np.testing.assert_array_equal(head.brain.vertices.parcel.values, labels)
     assert head.voxel_to_vertex_brain.shape == (np.prod(SHAPE), len(brain.vertices))
-
-    steps.head_model_qc(str(out / "headmodel_manifest.json"),
-                      str(folder / "fiducials.json"), str(tmp_path / "qc.json"))
-    qc = json.loads((tmp_path / "qc.json").read_text())
-    assert qc["fiducial_source"] == "file"
-    assert qc["grid"] == list(SHAPE)
-    assert qc["surfaces"]["scalp"]["euler_number"] == 2
-    assert qc["surfaces"]["brain"]["euler_number"] == 2
-    assert qc["parcels"] == 4
-    assert qc["parcels_without_vertex"] == []
-    assert qc["parcel_vertices"] == int((~np.char.startswith(
-        labels.astype(str), "Background")).sum())
-    assert qc["parcel_vertices_without_voxel"] == 0
-    assert qc["landmarks"] == 73
-    assert qc["warnings"] == []
-    radius = np.linalg.norm(np.argwhere(
-        np.asarray(nib.load(folder / "mask_gray.nii").dataobj) > 0) + ORIGIN, axis=1)
-    assert qc["voxels_per_tissue"]["gm"] == int(((radius >= 8) & (radius < 11)).sum())
 
 
 def test_make_head_model_with_inflated_surface(mriseg_run, tmp_path):
@@ -1784,62 +1811,6 @@ def test_make_head_model_rejects_wrong_inputs(mriseg_run, tmp_path):
         _build_head_model(folder, tmp_path / "hm", masks=other)
 
 
-def test_head_model_qc_warns_on_scalp_with_handle(mriseg_run, tmp_path):
-    folder, _, _ = mriseg_run
-    out = tmp_path / "hm"
-    out.mkdir()
-    _build_head_model(folder, out)
-    torus = trimesh.creation.torus(15, 4)
-    _write_obj(out / "mask_scalp.obj", torus.vertices, torus.faces)
-    with pytest.warns(UserWarning, match="1 handle.*see `erase`"):
-        steps.head_model_qc(str(out / "headmodel_manifest.json"),
-                          str(folder / "fiducials.json"), str(tmp_path / "qc.json"))
-    qc = json.loads((tmp_path / "qc.json").read_text())
-    assert qc["surfaces"]["scalp"]["euler_number"] == 0
-    assert len(qc["warnings"]) == 1
-
-
-def test_head_model_qc_warns_on_estimate_and_far_fiducials(mriseg_run, tmp_path):
-    """LPA and RPA swapped lie 2 r = 43 mm from their estimate; above 20 mm warns."""
-    folder, _, _ = mriseg_run
-    out = tmp_path / "hm"
-    out.mkdir()
-    r = 21.5
-    _write_markups(tmp_path / "swapped.mrk.json", {
-        "Nz": [0, r, 0], "Iz": [0, -r, 0], "LPA": [r, 0, 0], "RPA": [-r, 0, 0]})
-    _build_head_model(folder, out, fiducials=str(tmp_path / "swapped.mrk.json"))
-    args = (str(out / "headmodel_manifest.json"), str(folder / "fiducials.json"),
-            str(tmp_path / "qc.json"))
-    with pytest.warns(UserWarning, match=r"LPA 43.0 mm, RPA 43.0 mm"):
-        steps.head_model_qc(*args, max_estimate_distance_mm=20.0)
-    qc = json.loads((tmp_path / "qc.json").read_text())
-    assert qc["fiducial_estimate_distance_mm"]["LPA"] == pytest.approx(2 * r)
-    assert qc["fiducial_estimate_distance_mm"]["Nz"] == pytest.approx(0, abs=1e-4)
-    assert len(qc["warnings"]) == 1
-    steps.head_model_qc(*args, max_estimate_distance_mm=45.0)
-    assert json.loads((tmp_path / "qc.json").read_text())["warnings"] == []
-
-    steps.make_landmarks(**_landmark_args(folder, out, report_dir=folder),
-                         fiducials=None)
-    with pytest.warns(UserWarning, match="estimate from the MNI152 fiducials; pick"):
-        steps.head_model_qc(*args)
-    qc = json.loads((tmp_path / "qc.json").read_text())
-    assert qc["fiducial_source"] == "estimate"
-    assert len(qc["warnings"]) == 1
-
-
-def test_head_model_qc_fails_on_unloadable_model(mriseg_run, tmp_path):
-    folder, _, _ = mriseg_run
-    out = tmp_path / "hm"
-    out.mkdir()
-    _build_head_model(folder, out)
-    os.remove(out / "mask_white.nii")
-    with pytest.raises(RuntimeError, match="cannot be loaded"):
-        steps.head_model_qc(str(out / "headmodel_manifest.json"),
-                          str(folder / "fiducials.json"), str(tmp_path / "qc.json"))
-    assert not (tmp_path / "qc.json").exists()
-
-
 def test_vertex_mni152():
     points = np.array([[0.0, 0.0, 0.0], [10.0, -20.0, 30.0]])
     np.testing.assert_array_equal(steps._vertex_mni152(points, "mni152"), points)
@@ -1871,14 +1842,6 @@ def test_sample_deformation_linear_field(tmp_path):
         tmp_path / "t1.nii")
     with pytest.raises(ValueError, match="no SPM deformation"):
         steps._sample_deformation(tmp_path / "t1.nii", points)
-
-
-def test_surface_topology_euler_numbers():
-    sphere = steps._surface_topology(trimesh.creation.icosphere(subdivisions=2))
-    torus = steps._surface_topology(trimesh.creation.torus(10, 3))
-    assert sphere["euler_number"] == 2 and sphere["watertight"]
-    assert torus["euler_number"] == 0 and torus["watertight"]
-    assert sphere["components"] == torus["components"] == 1
 
 
 def test_brain_voxel_to_vertex():

@@ -10,7 +10,7 @@ samples: config/samples.yaml
 input_dir: .
 
 # Per sample: <results_dir>/<sample>/ holds the MATLAB outputs,
-# <results_dir>/<sample>/headmodel/ the head model folder, .../qc/ the checks.
+# <results_dir>/<sample>/headmodel/ the head model folder.
 results_dir: results
 
 container:
@@ -61,7 +61,7 @@ ras_crs: null
 fiducials_mni152: resources/fiducials/icbm152.mrk.json
 # A fiducial farther than this from the scalp stops the landmarks rule.
 max_snap_mm: 20
-# qc warns when a fiducial lies farther than this from its estimate.
+# landmarks warns when a fiducial lies farther than this from its estimate.
 max_estimate_distance_mm: 20
 
 resources:

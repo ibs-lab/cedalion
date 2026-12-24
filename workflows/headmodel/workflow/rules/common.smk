@@ -313,10 +313,7 @@ def segmentation_targets(sample):
 
 
 def headmodel_targets(sample):
-    return [
-        f"{RESULTS_DIR}/{sample}/headmodel/headmodel_manifest.json",
-        f"{RESULTS_DIR}/{sample}/qc/qc.json",
-    ]
+    return [f"{RESULTS_DIR}/{sample}/headmodel/headmodel_manifest.json"]
 
 
 # ---------------------------------------------------------------------------

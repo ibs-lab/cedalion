@@ -1447,28 +1447,6 @@ def _brain_voxel_to_vertex(
     )
 
 
-def _surface_topology(mesh: trimesh.Trimesh) -> dict:
-    """Vertex and face counts, Euler number and watertightness of a surface.
-
-    A closed surface without handles is a topological sphere with Euler number
-    V - E + F = 2; each handle lowers it by 2.
-
-    Args:
-        mesh: The surface.
-
-    Returns:
-        Dictionary with ``vertices``, ``faces``, ``euler_number``, ``watertight``
-        and ``components``.
-    """
-    return {
-        "vertices": int(len(mesh.vertices)),
-        "faces": int(len(mesh.faces)),
-        "euler_number": int(mesh.euler_number),
-        "watertight": bool(mesh.is_watertight),
-        "components": int(len(mesh.split(only_watertight=False))),
-    }
-
-
 def make_landmarks(
     scalp_surface: str,
     reference: str,
@@ -1479,6 +1457,7 @@ def make_landmarks(
     fiducials_report: str,
     fiducials: str | None = None,
     max_snap_mm: float = 20.0,
+    max_estimate_distance_mm: float = 20.0,
 ):
     """Build the 10-10 landmarks on the scalp surface of an MRIsegmentation run.
 
@@ -1488,6 +1467,11 @@ def make_landmarks(
     from the estimate without it. They are snapped onto the scalp, then
     :class:`LandmarksBuilder1010` builds the 10-10 system.
 
+    Warnings come for a scalp with handles (Euler number below 2), because markers
+    or other objects next to the head end up in the scalp and break the landmark
+    construction, for fiducials that are only the estimate, and for a fiducial far
+    from its estimate, which is what swapped fiducials look like.
+
     Args:
         scalp_surface: ``mask_scalp.obj`` (1-based voxel indices of ``reference``).
         reference: NIfTI on the grid of the surface (e.g. ``mask_gray.nii``).
@@ -1496,12 +1480,15 @@ def make_landmarks(
         fiducials_estimate: Output markup file of the estimate in the RAS of the
             image.
         landmarks: Output markup file of the landmarks in the RAS of the image.
-        fiducials_report: Output JSON with the source of the fiducials, and per
-            fiducial the snap distance and the distance to its estimate.
+        fiducials_report: Output JSON with the source of the fiducials, per
+            fiducial the snap distance and the distance to its estimate, the
+            number of landmarks and the warnings.
         fiducials: Markup file of the fiducials in the RAS of the image; None
             builds the landmarks from the estimate.
         max_snap_mm: A fiducial farther from the scalp raises an error, which is
             what fiducials in another space look like.
+        max_estimate_distance_mm: Distance of a fiducial to its estimate above
+            which a warning comes.
 
     Raises:
         ValueError: If a fiducial is missing, or a fiducial is farther than
@@ -1551,12 +1538,38 @@ def make_landmarks(
             f"(max_snap_mm {max_snap_mm}); are the fiducials in the RAS of "
             f"{reference}?"
         )
+
+    messages = []
+    euler = scalp.mesh.euler_number
+    if euler < 2:
+        messages.append(
+            f"{scalp_surface}: the scalp surface has {(2 - euler) // 2} handle(s) "
+            f"(Euler number {euler}); check the image for markers, see `erase`."
+        )
+    if source == "estimate":
+        messages.append(
+            f"{landmarks}: the fiducials are the estimate from the MNI152 fiducials; "
+            "pick them on the scalp and give the file as fiducials in the sample sheet."
+        )
+    far = {lb: d for lb, d in report["estimate_distance_mm"].items()
+           if d > max_estimate_distance_mm}
+    if far:
+        messages.append(
+            f"{fiducials}: fiducials farther than {max_estimate_distance_mm} mm from "
+            "their estimate: "
+            + ", ".join(f"{lb} {d:.1f} mm" for lb, d in far.items())
+            + "; check the fiducials file for swapped or misplaced points."
+        )
+    for message in messages:
+        warnings.warn(message)
+
     is_fiducial = np.isin(labels, FIDUCIALS)
     points = xr.concat((points[~is_fiducial], snapped[is_fiducial]), dim="label")
 
     built = LandmarksBuilder1010(scalp, points).build()
     save_mrk_json(str(landmarks), built, "ras")
     report["landmarks"] = int(built.sizes["label"])
+    report["warnings"] = messages
     Path(fiducials_report).write_text(json.dumps(report, indent=1))
 
 
@@ -1670,99 +1683,3 @@ def make_head_model(
         shutil.copyfile(inflated_surface, folder / INFLATED_SURFACE)
         content["inflated_surface_obj"] = INFLATED_SURFACE
     Path(manifest).write_text(json.dumps(content, indent=2))
-
-
-def head_model_qc(
-    manifest: str,
-    fiducials_report: str,
-    qc_report: str,
-    max_estimate_distance_mm: float = 20.0,
-):
-    """Load a head model folder and report the checks of the workflow.
-
-    The report lists grid and affine, voxels per tissue, topology of scalp and
-    brain surface, parcels without a vertex, parcel vertices without a voxel, the
-    source of the fiducials, their snap distance and distance to their estimate,
-    and the landmark count. Warnings come for a scalp with handles (Euler number
-    below 2): markers or other objects next to the head end up in the scalp and
-    break the landmark construction. They come for fiducials that are only the
-    estimate, and for a fiducial farther than ``max_estimate_distance_mm`` from
-    its estimate, which is what swapped fiducials look like.
-
-    Args:
-        manifest: ``headmodel_manifest.json`` of the folder.
-        fiducials_report: JSON written by :func:`make_landmarks`.
-        qc_report: Output JSON.
-        max_estimate_distance_mm: Distance of a fiducial to its estimate above
-            which a warning comes.
-
-    Raises:
-        RuntimeError: If the head model cannot be loaded.
-    """
-    try:
-        head = TwoSurfaceHeadModel.from_manifest(manifest)
-    except Exception as exc:
-        raise RuntimeError(f"{manifest}: the head model cannot be loaded.") from exc
-    folder = Path(manifest).parent
-    content = json.loads(Path(manifest).read_text())
-
-    gm = nib.load(folder / content["mask_files"]["gm"])
-    masks = head.segmentation_masks
-    # a mask holds the index of its tissue type, not ones
-    voxels = {str(t): int((masks.sel(segmentation_type=t) > 0).sum())
-              for t in masks.segmentation_type.values}
-    surfaces = {
-        key: _surface_topology(_load_obj(folder / content[f"{key}_surface_obj"]))
-        for key in ("scalp", "brain")
-    }
-
-    table = pd.read_csv(folder / content["brain_vertex_coordinates"])
-    colors = json.loads((folder / content["parcel_colors"]).read_text())
-    present = set(table.parcel)
-    voxel_count = np.asarray(head.voxel_to_vertex_brain.sum(axis=0)).ravel()
-    is_parcel = ~_is_medial_wall(table.parcel)
-
-    fiducials = json.loads(Path(fiducials_report).read_text())
-    report = {
-        "manifest": str(manifest),
-        "grid": list(gm.shape),
-        "affine": np.asarray(gm.affine).round(6).tolist(),
-        "ras_crs": head.t_ijk2ras.dims[0],
-        "voxels_per_tissue": voxels,
-        "surfaces": surfaces,
-        "parcels": int(np.sum(~_is_medial_wall(sorted(present)))),
-        "parcels_without_vertex": sorted(set(colors) - present),
-        "parcel_vertices": int(is_parcel.sum()),
-        "parcel_vertices_without_voxel": int(np.sum(voxel_count[is_parcel] == 0)),
-        "fiducial_snap_distance_mm": fiducials["snap_distance_mm"],
-        "fiducial_source": fiducials["source"],
-        "fiducial_estimate_distance_mm": fiducials["estimate_distance_mm"],
-        "landmarks": (
-            0 if head.landmarks is None else int(head.landmarks.sizes["label"])
-        ),
-        "warnings": [],
-    }
-    euler = surfaces["scalp"]["euler_number"]
-    if euler < 2:
-        message = (
-            f"{manifest}: the scalp surface has {(2 - euler) // 2} handle(s) "
-            f"(Euler number {euler}); check the image for markers, see `erase`."
-        )
-        report["warnings"].append(message)
-    if fiducials["source"] == "estimate":
-        report["warnings"].append(
-            f"{manifest}: the fiducials are the estimate from the MNI152 fiducials; "
-            "pick them on the scalp and give the file as fiducials in the sample sheet."
-        )
-    far = {lb: d for lb, d in fiducials["estimate_distance_mm"].items()
-           if d > max_estimate_distance_mm}
-    if far:
-        report["warnings"].append(
-            f"{manifest}: fiducials farther than {max_estimate_distance_mm} mm from "
-            "their estimate: "
-            + ", ".join(f"{lb} {d:.1f} mm" for lb, d in far.items())
-            + "; check the fiducials file for swapped or misplaced points."
-        )
-    for message in report["warnings"]:
-        warnings.warn(message)
-    Path(qc_report).write_text(json.dumps(report, indent=1))

@@ -71,7 +71,8 @@ def test_test_config_dry_run_resolves(tmp_path):
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert str(Path("workflow", "profiles", "default")) in output
-    for rule in ("stage_t1", "spm_segment", "parcellation", "headmodel", "qc"):
+    for rule in ("stage_t1", "spm_segment", "parcellation", "landmarks",
+                 "headmodel"):
         assert f"rule {rule}:" in output, rule
 
 
@@ -101,8 +102,8 @@ def rule_paths(output, rule, directive):
 def test_shipped_files_keep_their_path(tmp_path):
     """The shipped MNI152 fiducials are the file of the checkout in every run.
 
-    A path that changed between runs would rerun landmarks, headmodel and qc each
-    time, because Snakemake reruns a job whose set of input files changed.
+    A path that changed between runs would rerun landmarks and headmodel each time,
+    because Snakemake reruns a job whose set of input files changed.
     """
     test = WORKFLOW_ROOT / ".test"
     command = [

@@ -1,4 +1,4 @@
-# Python rules: landmarks, head model folder and QC. They run cedalion functions
+# Python rules: landmarks and head model folder. They run cedalion functions
 # through workflows/scripts/run_step.py (cedalion_workflows), so they need an
 # environment with cedalion; the segmentation target does not.
 
@@ -12,7 +12,8 @@ rule landmarks:
 
     The MNI152 fiducials mapped through the y_ deformation field of the
     segmentation are written as the estimate; the landmarks come from the sample's
-    fiducials file, or from the estimate.
+    fiducials file, or from the estimate. The report holds the warnings about the
+    fiducials and the scalp.
     """
     input:
         scalp_surface=f"{SAMPLE_DIR}/mask_scalp.obj",
@@ -23,10 +24,13 @@ rule landmarks:
     output:
         fiducials_estimate=f"{SAMPLE_DIR}/fiducials_estimate.mrk.json",
         landmarks=f"{HEADMODEL_DIR}/landmarks.mrk.json",
-        fiducials_report=f"{SAMPLE_DIR}/qc/fiducials.json",
+        fiducials_report=f"{SAMPLE_DIR}/fiducials_report.json",
     params:
         func=f"{STEPS}:make_landmarks",
-        config={"max_snap_mm": config["max_snap_mm"]},
+        config={
+            "max_snap_mm": config["max_snap_mm"],
+            "max_estimate_distance_mm": config["max_estimate_distance_mm"],
+        },
     script:
         RUN_STEP
 
@@ -59,22 +63,6 @@ rule headmodel:
             "mni_from": SAMPLES[wc.sample]["mni_from"],
             "ras_crs": SAMPLES[wc.sample]["ras_crs"],
         },
-    resources:
-        mem_mb=MEM_MB,
-    script:
-        RUN_STEP
-
-
-rule qc:
-    """Load the head model and report grid, tissues, topology, parcels, fiducials."""
-    input:
-        manifest=f"{HEADMODEL_DIR}/headmodel_manifest.json",
-        fiducials_report=f"{SAMPLE_DIR}/qc/fiducials.json",
-    output:
-        qc_report=f"{SAMPLE_DIR}/qc/qc.json",
-    params:
-        func=f"{STEPS}:head_model_qc",
-        config={"max_estimate_distance_mm": config["max_estimate_distance_mm"]},
     resources:
         mem_mb=MEM_MB,
     script:

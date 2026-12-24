@@ -57,8 +57,8 @@ directory, as in a standalone run.
 
 The target `segmentation` runs every rule of the image and imports nothing from
 cedalion: the host needs Snakemake, numpy, nibabel and Docker (or Apptainer). The
-default target adds the cedalion rules `landmarks`, `headmodel` and `qc`; run it in
-the cedalion environment. Give Docker 16 GB of memory and run one sample at a time.
+default target adds the cedalion rules `landmarks` and `headmodel`; run it in the
+cedalion environment. Give Docker 16 GB of memory and run one sample at a time.
 
 Paths and switches go to `config/config.yaml` or the command line:
 
@@ -97,10 +97,13 @@ Each sample needs `fiducials`: a markup file with Nz, Iz, LPA and RPA in the RAS
 the image, or `estimate`. The rule `landmarks` maps the MNI152 fiducials of config
 `fiducials_mni152` into every image with the `y_` deformation field of the
 segmentation. It writes them to `<results_dir>/<sample>/fiducials_estimate.mrk.json`;
-with `estimate` it builds the landmarks from them. `qc/qc.json` gives the distance
-of each fiducial to its estimate. It warns when the fiducials are only the estimate,
-and when one lies farther than config `max_estimate_distance_mm` from it, as swapped
-fiducials do.
+with `estimate` it builds the landmarks from them. The rule warns when the fiducials
+are only the estimate, when one lies farther than config `max_estimate_distance_mm`
+from it, as swapped fiducials do, and when the scalp has handles (a marker in the
+image, see `erase`). `fiducials_report.json` next to the estimate keeps the warnings,
+the distance of each fiducial to its estimate and to the scalp, and the number of
+landmarks.
+
 For a new head:
 
 1. Build once with `fiducials: estimate`.
@@ -137,9 +140,8 @@ For a new head:
 | `spm_segment`, `tissue_masks` | image | SPM segmentation, deformations, masks |
 | `surface_meshes`, `volume_meshes` | image | scalp surface, tetrahedral mesh |
 | `cat12`, `parcellation` | image | `mask_brain.obj`, `cortex_inflated.obj`, `parcels.json` |
-| `landmarks` | cedalion | `fiducials_estimate.mrk.json`, `landmarks.mrk.json` on the scalp |
+| `landmarks` | cedalion | `fiducials_estimate.mrk.json`, `fiducials_report.json`, `landmarks.mrk.json` on the scalp |
 | `headmodel` | cedalion | `headmodel/` with `headmodel_manifest.json` |
-| `qc` | cedalion | `qc/qc.json` |
 
 Each image rule builds its own `docker run` (or `apptainer exec`) line instead of
 Snakemake's `container:` directive. Snakemake runs `container:` jobs only through
@@ -150,8 +152,8 @@ statements use host paths. Each job gets its own `TMPDIR`, because iso2mesh writ
 fixed file names.
 
 So `snakemake --lint` reports a missing `container:` or `conda:` directive for
-these rules, and for `landmarks`, `headmodel` and `qc`, which run in the cedalion
-environment. It also reports that those three rules have no log, because
+these rules, and for `landmarks` and `headmodel`, which run in the cedalion
+environment. It also reports that those two rules have no log, because
 `run_step.py` writes none yet.
 
 A job reruns when an input is newer than its outputs, when its recorded params
@@ -190,9 +192,3 @@ head = TwoSurfaceHeadModel.from_manifest(
     "<results_dir>/<sample>/headmodel/headmodel_manifest.json"
 )
 ```
-
-`qc/qc.json` reports grid, voxels per tissue, Euler number and watertightness of the
-surfaces, parcels without a vertex, the source of the fiducials, their snap distance
-and distance to the estimate, and the landmark count. It warns when the scalp has
-handles (a marker in the image, see `erase`) and about the fiducials (see
-Fiducials).
