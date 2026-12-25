@@ -94,9 +94,16 @@ def test_statements_follow_mrisegmentation(tmp_path):
 
 def rule_paths(output, rule, directive):
     """Input or output paths of the first job of a rule in the printed DAG."""
-    block = output.split(f"rule {rule}:", 1)[1]
-    line = next(line for line in block.splitlines() if f"{directive}:" in line)
-    return line.split(f"{directive}:", 1)[1].strip().split(", ")
+    return all_rule_paths(output, rule, directive)[0]
+
+
+def all_rule_paths(output, rule, directive):
+    """Input or output paths of every job of a rule in the printed DAG."""
+    paths = []
+    for block in output.split(f"rule {rule}:")[1:]:
+        line = next(line for line in block.splitlines() if f"{directive}:" in line)
+        paths.append(line.split(f"{directive}:", 1)[1].strip().split(", "))
+    return paths
 
 
 def test_shipped_files_keep_their_path(tmp_path):
@@ -126,8 +133,9 @@ def test_shipped_files_keep_their_path(tmp_path):
 def test_deformation_fields_go_to_their_rules(tmp_path):
     """Rule landmarks reads the y_ field, rule headmodel the iy_ field.
 
-    y_ maps MNI152 to the image, iy_ the image to MNI152. The sample of .test uses
-    the default mni_from deformation.
+    y_ maps MNI152 to the image, iy_ the image to MNI152. Both read the fields of
+    the segmentation folder, named after the sample. The sample of .test uses the
+    default mni_from deformation.
     """
     test = WORKFLOW_ROOT / ".test"
     result = subprocess.run(
@@ -139,14 +147,21 @@ def test_deformation_fields_go_to_their_rules(tmp_path):
     )
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    landmarks = [Path(p).name for p in rule_paths(output, "landmarks", "input")]
-    headmodel = [Path(p).name for p in rule_paths(output, "headmodel", "input")]
-    assert "y_tiny.nii" in landmarks and "iy_tiny.nii" not in landmarks
-    assert "iy_tiny.nii" in headmodel and "y_tiny.nii" not in headmodel
+    folder = (tmp_path / "results" / "tiny" / "segmentation").as_posix()
+    landmarks = rule_paths(output, "landmarks", "input")
+    headmodel = rule_paths(output, "headmodel", "input")
+    assert f"{folder}/y_tiny.nii" in landmarks
+    assert f"{folder}/iy_tiny.nii" in headmodel
+    assert not any(Path(p).name == "iy_tiny.nii" for p in landmarks)
+    assert not any(Path(p).name == "y_tiny.nii" for p in headmodel)
 
 
 def test_inflated_cortex_comes_from_the_parcellation(tmp_path):
-    """Rule parcellation writes cortex_inflated.obj, rule headmodel reads it."""
+    """Rule headmodel reads the inflated cortex that spm_export put in the folder.
+
+    Rule parcellation writes cortex_inflated.obj in the sample folder, spm_export
+    writes it to the segmentation folder.
+    """
     test = WORKFLOW_ROOT / ".test"
     result = subprocess.run(
         ["snakemake", "-s", str(SNAKEFILE), "-n", "--directory", str(tmp_path),
@@ -157,10 +172,55 @@ def test_inflated_cortex_comes_from_the_parcellation(tmp_path):
     )
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    written = [Path(p).name for p in rule_paths(output, "parcellation", "output")]
-    read = [Path(p).name for p in rule_paths(output, "headmodel", "input")]
-    assert "cortex_inflated.obj" in written
-    assert "cortex_inflated.obj" in read
+    sample = (tmp_path / "results" / "tiny").as_posix()
+    written = rule_paths(output, "parcellation", "output")
+    exported = rule_paths(output, "spm_export", "input")
+    read = rule_paths(output, "headmodel", "input")
+    assert f"{sample}/cortex_inflated.obj" in written
+    assert f"{sample}/cortex_inflated.obj" in exported
+    assert f"{sample}/segmentation/cortex_inflated.obj" in read
+    assert f"{sample}/segmentation/cortex_inflated.obj" in (
+        rule_paths(output, "spm_export", "output"))
+
+
+def test_headmodel_rules_read_only_the_segmentation_folder(tmp_path):
+    """Rules landmarks and headmodel read the segmentation folder and fiducials.
+
+    headmodel reads the landmarks that landmarks wrote, too. One sample has a
+    fiducials file and the deformation field, the other the estimate and mni152.
+    """
+    nib.save(nib.Nifti1Image(np.zeros((4, 4, 4), np.float32), np.eye(4)),
+             tmp_path / "t1.nii")
+    fiducials = WORKFLOW_ROOT / "resources" / "fiducials" / "colin27.mrk.json"
+    (tmp_path / "samples.yaml").write_text(
+        "samples:\n"
+        f"  sub-01:\n    t1: t1.nii\n    fiducials: {fiducials.as_posix()}\n"
+        "  sub-02:\n    t1: t1.nii\n    mni_from: mni152\n"
+        "    fiducials: estimate\n"
+    )
+    result = subprocess.run(
+        ["snakemake", "-s", str(SNAKEFILE), "-n", "--config",
+         f"samples={tmp_path / 'samples.yaml'}", f"input_dir={tmp_path}",
+         f"results_dir={tmp_path / 'results'}"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    shipped = WORKFLOW_ROOT / "resources" / "fiducials" / "icbm152.mrk.json"
+    allowed_files = {fiducials.resolve().as_posix(), shipped.resolve().as_posix()}
+    results = (tmp_path / "results").as_posix()
+    jobs = 0
+    for rule in ("landmarks", "headmodel"):
+        for paths in all_rule_paths(output, rule, "input"):
+            jobs += 1
+            sample = next(p for p in paths if p.startswith(results)).split("/")[-3]
+            allowed_dirs = [f"{results}/{sample}/segmentation/"]
+            if rule == "headmodel":
+                allowed_files.add(f"{results}/{sample}/headmodel/landmarks.mrk.json")
+            outside = [p for p in paths if p not in allowed_files
+                       and not any(p.startswith(d) for d in allowed_dirs)]
+            assert not outside, (rule, outside)
+    assert jobs == 4
 
 
 def test_shipped_sheet_from_another_folder(tmp_path):
@@ -182,6 +242,12 @@ def test_shipped_sheet_from_another_folder(tmp_path):
     assert result.returncode == 0, output
     colin = WORKFLOW_ROOT / "resources" / "fiducials" / "colin27.mrk.json"
     assert colin.resolve().as_posix() in output
+    exported = sorted(
+        next(line for line in block.splitlines() if "wildcards:" in line)
+        .split("sample=", 1)[1]
+        for block in output.split("rule spm_export:")[1:]
+    )
+    assert exported == sorted(samples)
 
 
 def test_imported_as_module(tmp_path):
