@@ -89,7 +89,8 @@ the entries shipped with the workflow, with the SHA256 of each MNI download.
   `spm` backend that is the space of SPM's template.
 
 `backend` names the rules file that writes the segmentation folder of the sample
-(default: config `backend`, `spm`).
+(default: config `backend`, `spm`). The options of the backend go under the sample
+key of the same name, e.g. `spm: {background_removal: true}`.
 
 ### Fiducials
 
@@ -156,10 +157,10 @@ the prepared T1 and writes `segmentation.json`. Its options:
 
 - config `container`: the image (`image` for Docker, `apptainer_image` for
   Apptainer);
-- config `spm_tpm`, per sample `tpm`: the tissue probability map of SPM's
+- config `spm_tpm`, per sample `spm: tpm`: the tissue probability map of SPM's
   segmentation, `eTPM` (default), `TPM` or a path to a 6-class map;
-- per sample `prepare: background_removal` and `prepare: atra` (with config
-  `atra_home`), which rename the segmented image to `<name>_head` and `<name>_RAS`;
+- per sample `spm: background_removal` and `spm: atra` (with config `atra_home`),
+  which rename the segmented image to `<name>_head` and `<name>_RAS`;
 - config `num_scalp_vertices` and `cortex_vertices`: vertex counts of the scalp and
   of the CAT12 cortex;
 - config `brain_surface`: the CAT12 cortex surface of `mask_brain.obj`, `pial`
@@ -186,7 +187,8 @@ the prepared T1 and writes `segmentation.json`. Its options:
    named after the backend, because `snakemake --lint` asks for rules and functions
    in separate files.
 2. Add `<backend>` to the `backend` enums of `workflow/schemas/config.schema.yaml`
-   and `workflow/schemas/samples.schema.yaml`.
+   and `workflow/schemas/samples.schema.yaml`. Per-sample options of the backend go
+   into a mapping `<backend>` of the sample schema.
 
 The Snakefile includes the rules file of every backend that a sample uses.
 
@@ -226,8 +228,8 @@ these params were recorded rerun `spm_segment` and `parcellation` once;
 
 The schemas in `workflow/schemas/` check the config and the sample sheet when
 the workflow starts. `common.smk` checks what a schema can't: the SHA256 digests
-(an unquoted digest of digits is read as a number by YAML) and that `atra` has
-`atra_home`.
+(an unquoted digest of digits is read as a number by YAML), that a sample with the
+key `spm` has backend `spm`, and that `spm: atra` has `atra_home`.
 
 ## Tests
 
