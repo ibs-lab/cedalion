@@ -9,15 +9,21 @@
 samples: config/samples.yaml
 input_dir: .
 
-# Per sample: <results_dir>/<sample>/ holds the MATLAB outputs,
-# <results_dir>/<sample>/headmodel/ the head model folder.
+# Per sample: <results_dir>/<sample>/ holds the files of the backend,
+# <results_dir>/<sample>/segmentation/ the segmentation folder that the backend
+# writes, <results_dir>/<sample>/headmodel/ the head model folder.
 results_dir: results
+
+# Default of the per-sample key backend: the rules file rules/<backend>.smk that
+# writes the segmentation folder. spm is the only backend so far.
+backend: spm
 
 container:
   # docker | apptainer | none (mriseg on the PATH of the host)
   engine: docker
-  image: ghcr.io/harmening/mrisegmentation:v1.2.2
-  apptainer_image: docker://ghcr.io/harmening/mrisegmentation:v1.2.2
+  # image of the spm backend
+  image: ghcr.io/harmening/mrisegmentation:v1.3.0
+  apptainer_image: docker://ghcr.io/harmening/mrisegmentation:v1.3.0
   # docker only: host (run as the calling user, so output files are yours;
   # with rootless Podman or Docker that is root in the container), root, or
   # "uid:gid"

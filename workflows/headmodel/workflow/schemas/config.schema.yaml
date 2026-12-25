@@ -12,6 +12,9 @@ $defs:
         pattern: "^(?i:true|false|yes|no|1|0)$"
   path_or_null:
     type: [string, "null"]
+  backend:
+    description: rules file rules/<backend>.smk that writes the segmentation folder
+    enum: [spm]
 type: object
 properties:
   samples:
@@ -20,6 +23,8 @@ properties:
     type: string
   results_dir:
     type: string
+  backend:
+    $ref: "#/$defs/backend"
   container:
     type: object
     properties:
@@ -83,6 +88,7 @@ properties:
 required:
   - samples
   - results_dir
+  - backend
   - container
   - spm_tpm
   - num_scalp_vertices

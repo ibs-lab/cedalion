@@ -1,6 +1,6 @@
-# Samples, paths and the container runner of the head model workflow.
-# Imports nothing from cedalion: the segmentation target runs with Snakemake,
-# nibabel and a container engine only.
+# Samples, paths, the segmentation folder, the container runner, and the helpers of
+# the backend rules. Imports nothing from cedalion: the segmentation target runs
+# with Snakemake, nibabel and a container engine only.
 
 import functools
 import os
@@ -119,6 +119,7 @@ def load_samples(fname, shipped):
                     f"got {digest!r}"
                 )
         sample["prepare"] = sample.get("prepare") or {}
+        sample.setdefault("backend", config["backend"])
         sample.setdefault("mni_from", config["mni_from"])
         sample.setdefault("ras_crs", config["ras_crs"])
         if sample["prepare"].get("atra") and not config.get("atra_home"):
@@ -131,13 +132,20 @@ SAMPLES = load_samples(config_path(config["samples"]), SHIPPED_SAMPLES)
 RESULTS_DIR = Path(os.path.abspath(config["results_dir"])).as_posix()
 SAMPLE_DIR = f"{RESULTS_DIR}/{{sample}}"
 LOG_DIR = f"{RESULTS_DIR}/logs/{{sample}}"
+BACKENDS = sorted({sample["backend"] for sample in SAMPLES.values()})
 
 
 def has_t2(sample):
     return bool(SAMPLES[sample].get("t2"))
 
 
-def base(sample):
+# ---------------------------------------------------------------------------
+# Helpers of the spm backend (rules/spm.smk)
+# ---------------------------------------------------------------------------
+SPM_SAMPLES = [s for s in SAMPLES if SAMPLES[s]["backend"] == "spm"]
+
+
+def spm_base(sample):
     """File name stem of the image MATLAB segments.
 
     The prepared T1 is <sample>.nii; background removal appends _head, ATRA _RAS,
@@ -152,12 +160,12 @@ def base(sample):
     return stem
 
 
-def image(sample):
-    return f"{RESULTS_DIR}/{sample}/{base(sample)}.nii"
+def spm_image(sample):
+    return f"{RESULTS_DIR}/{sample}/{spm_base(sample)}.nii"
 
 
-def t2_image(sample):
-    return f"{RESULTS_DIR}/{sample}/T2_{base(sample)}.nii"
+def spm_t2_image(sample):
+    return f"{RESULTS_DIR}/{sample}/T2_{spm_base(sample)}.nii"
 
 
 def sample_regex(names):
@@ -165,7 +173,7 @@ def sample_regex(names):
     return "|".join(re.escape(n) for n in names) if names else "(?!)"
 
 
-def image_stems(names):
+def spm_image_stems(names):
     """Every file name stem an image of the given samples can have."""
     return [f"{n}{head}{ras}" for n in names for head in ("", "_head")
             for ras in ("", "_RAS")]
@@ -173,7 +181,6 @@ def image_stems(names):
 
 wildcard_constraints:
     sample=sample_regex(SAMPLES),
-    base=sample_regex(image_stems(SAMPLES)),
 
 
 # ---------------------------------------------------------------------------
@@ -185,7 +192,7 @@ def docker_is_rootless():
 
     There, root in the container is the calling user on the host, and any
     other uid in the container is an unprivileged subordinate uid that cannot
-    use the user's files (e.g. the 0700 temp folder of mriseg_shell).
+    use the user's files (e.g. the 0700 temp folder of a job).
     """
     queries = [
         ["docker", "info", "--format", "{{.Host.Security.Rootless}}"],  # Podman
@@ -201,18 +208,18 @@ def docker_is_rootless():
     return False
 
 
-def runner(binds=(), env=()):
-    """Command prefix that runs a program inside the MRIsegmentation image.
+def runner(image, apptainer_image, binds=(), env=()):
+    """Command prefix that runs a program inside a container image.
 
-    The results folder is mounted at the same path, so the MATLAB statements use
-    host paths. Every job gets its own TMPDIR ($tmp, created by mriseg_shell):
-    iso2mesh writes intermediate files with fixed names to the temp folder. The
-    MATLAB Runtime cache goes there too, so that parallel jobs don't share it.
+    image is the image for docker, apptainer_image the one for apptainer. The
+    results folder is mounted at the same path, so the commands use host paths.
+    Every job gets its own TMPDIR ($tmp, created by the shell line of the rule):
+    tools such as iso2mesh write intermediate files with fixed names there.
     """
     c = config["container"]
     engine = c["engine"]
     binds = [(RESULTS_DIR, RESULTS_DIR), *binds]
-    env = [("TMPDIR", '"$tmp"'), ("MCR_CACHE_ROOT", '"$tmp/mcr"'), *env]
+    env = [("TMPDIR", '"$tmp"'), *env]
     extra = c.get("extra_args") or ""
     if engine == "none":
         return "env " + " ".join(f"{k}={v}" for k, v in env)
@@ -222,7 +229,7 @@ def runner(binds=(), env=()):
             # container root is the calling user; files written are theirs
             user_flag = ""
         elif user == "host":
-            # files written by MATLAB belong to the calling user
+            # files written in the container belong to the calling user
             user_flag = "--user $(id -u):$(id -g)"
             env.append(("HOME", '"$tmp"'))
         elif user == "root":
@@ -233,12 +240,12 @@ def runner(binds=(), env=()):
         vols = " ".join(f"-v {shlex.quote(h)}:{shlex.quote(k)}" for h, k in binds)
         envs = " ".join(f"-e {k}={v}" for k, v in env)
         return (f'docker run --rm {user_flag} {vols} -v "$tmp":"$tmp" {envs} '
-                f"{extra} {c['image']}")
+                f"{extra} {image}")
     if engine == "apptainer":
         vols = " ".join(f"--bind {shlex.quote(h)}:{shlex.quote(k)}" for h, k in binds)
         envs = " ".join(f"--env {k}={v}" for k, v in env)
         return (f'apptainer exec {vols} --bind "$tmp":"$tmp" {envs} {extra} '
-                f"{c['apptainer_image']}")
+                f"{apptainer_image}")
     raise ValueError(f"container engine must be docker, apptainer or none: {engine!r}")
 
 
@@ -246,12 +253,16 @@ def mriseg_shell(binds=(), env=()):
     """Shell line that runs params.cmd (one MATLAB statement) in the image.
 
     The pipeline functions skip their work when an output file exists; Snakemake
-    deletes the outputs of a job before it runs it.
+    deletes the outputs of a job before it runs it. The MATLAB Runtime cache goes
+    to the job's temp folder, so that parallel jobs don't share it.
     """
+    c = config["container"]
+    env = [("MCR_CACHE_ROOT", '"$tmp/mcr"'), *env]
     return (
         'tmp=$(mktemp -d "${{TMPDIR:-/tmp}}/mriseg.XXXXXX"); '
         "trap 'rm -rf \"$tmp\"' EXIT; "
-        f'{runner(binds, env)} mriseg "{{params.cmd}}" > {{log}} 2>&1'
+        f"{runner(c['image'], c['apptainer_image'], binds, env)} "
+        'mriseg "{params.cmd}" > {log} 2>&1'
     )
 
 
@@ -259,7 +270,7 @@ def matlab_str(path):
     return "'" + str(path).replace("'", "''") + "'"
 
 
-def tpm(sample):
+def spm_tpm(sample):
     """MATLAB expression of the tissue probability map and its host folder."""
     choice = SAMPLES[sample].get("tpm") or config["spm_tpm"]
     if choice == "eTPM":
@@ -270,21 +281,10 @@ def tpm(sample):
     return matlab_str(path), os.path.dirname(path)
 
 
-def tpm_binds():
-    folders = {tpm(s)[1] for s in SAMPLES} - {None}
+def spm_tpm_binds():
+    folders = {spm_tpm(s)[1] for s in SPM_SAMPLES} - {None}
     return [(f, f) for f in sorted(folders)]
 
-
-ATLAS_DIR = "fullfile(pwd, 'Schaefer2018_Parcellations')"
-ATLAS = config["atlas"]
-BRAIN_SURFACE = config["brain_surface"]
-CAT12 = "fullfile(pwd, 'fieldtrip', 'external', 'spm12', 'toolbox', 'cat12')"
-
-SCALP_VERTICES = int(config["num_scalp_vertices"])
-CORTEX_VERTICES = int(config["cortex_vertices"])
-MAX_VOXEL_VOLUME = config["maxvoxelvolume"]
-MAX_VOXEL_VOLUME = (str(int(MAX_VOXEL_VOLUME)) if float(MAX_VOXEL_VOLUME).is_integer()
-                    else str(MAX_VOXEL_VOLUME))
 
 THREADS = int(config["resources"]["threads"])
 MEM_MB = int(config["resources"]["mem_mb"])
@@ -293,23 +293,32 @@ MEM_MB = int(config["resources"]["mem_mb"])
 # ---------------------------------------------------------------------------
 # Targets
 # ---------------------------------------------------------------------------
-def masks(sample):
-    return [f"{RESULTS_DIR}/{sample}/mask_{t}.nii" for t in TISSUES]
+def segmentation_dir(sample="{sample}"):
+    """Folder that every backend writes, on the grid of the prepared T1."""
+    return f"{RESULTS_DIR}/{sample}/segmentation"
 
 
-def segmentation_targets(sample):
-    d = f"{RESULTS_DIR}/{sample}"
-    targets = masks(sample) + [
+def segmentation_files(sample="{sample}"):
+    """The files of the segmentation folder that the cedalion rules read."""
+    d = segmentation_dir(sample)
+    return [f"{d}/mask_{t}.nii" for t in TISSUES] + [
         f"{d}/mask_scalp.obj",
         f"{d}/mask_brain.obj",
         f"{d}/cortex_inflated.obj",
         f"{d}/parcels.json",
-        f"{d}/y_{base(sample)}.nii",
-        f"{d}/iy_{base(sample)}.nii",
+        f"{d}/y_{sample}.nii",
+        f"{d}/iy_{sample}.nii",
+        f"{d}/segmentation.json",
     ]
-    if flag(config["volume_meshes"]):
-        targets.append(f"{d}/mesh6_maxvox{MAX_VOXEL_VOLUME}.msh")
-    return targets
+
+
+# backend -> function of the sample: files built beside the segmentation folder
+EXTRA_TARGETS = {}
+
+
+def segmentation_targets(sample):
+    extra = EXTRA_TARGETS.get(SAMPLES[sample]["backend"])
+    return segmentation_files(sample) + (extra(sample) if extra else [])
 
 
 def headmodel_targets(sample):
@@ -323,12 +332,12 @@ def prepare_params(wc):
     return SAMPLES[wc.sample]["prepare"]
 
 
-def with_t2(samples_with_t2):
+def spm_with_t2(samples_with_t2):
     return sample_regex(
-        [s for s in SAMPLES if has_t2(s) == samples_with_t2])
+        [s for s in SPM_SAMPLES if has_t2(s) == samples_with_t2])
 
 
-def cell(*paths):
+def matlab_cell(*paths):
     return "{" + ", ".join(matlab_str(p) for p in paths) + "}"
 
 
@@ -336,7 +345,7 @@ def spm_segment_cmd(wc, input):
     t2 = matlab_str(input.t2[0]) if input.t2 else "[]"
     return (
         f"check_segmentation('input', {matlab_str(input.img)}); "
-        f"start_seg({matlab_str(input.img)}, {t2}, {tpm(wc.sample)[0]}, false); "
+        f"start_seg({matlab_str(input.img)}, {t2}, {spm_tpm(wc.sample)[0]}, false); "
         f"check_segmentation('classes', {matlab_str(input.img)})"
     )
 

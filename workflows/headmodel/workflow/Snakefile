@@ -1,12 +1,13 @@
 """Head models for cedalion from a T1 (and optional T2) MRI.
 
-Runs the cedalion path of MRIsegmentation (``start_segmentation_cedalion.m``) one
-MATLAB statement per rule in the license-free image, then assembles a head model
-folder with ``headmodel_manifest.json`` for
+A segmentation backend (rules/<backend>.smk, chosen per sample) writes the
+segmentation folder <results_dir>/<sample>/segmentation/ on the grid of the
+prepared T1. The rules of headmodel.smk read only that folder and assemble a head
+model folder with ``headmodel_manifest.json`` for
 ``cedalion.dot.TwoSurfaceHeadModel.from_manifest``.
 
     snakemake -n -p                       # dry run, prints the commands
-    snakemake --cores 1 segmentation      # image rules only, no cedalion needed
+    snakemake --cores 1 segmentation      # backend rules only, no cedalion needed
     snakemake --cores 1                   # everything (rule all)
 
 Settings: config/config.yaml; samples: config/samples.yaml (see README.md).
@@ -29,13 +30,20 @@ localrules:
 
 rule all:
     input:
-        [segmentation_targets(s) + headmodel_targets(s) for s in SAMPLES],
+        lambda wc: [f for s in SAMPLES
+                    for f in segmentation_targets(s) + headmodel_targets(s)],
 
 
 rule segmentation:
     input:
-        [segmentation_targets(s) for s in SAMPLES],
+        lambda wc: [f for s in SAMPLES for f in segmentation_targets(s)],
 
 
-include: "rules/segmentation.smk"
+include: "rules/prepare.smk"
+
+
+for backend in BACKENDS:
+    include: f"rules/{backend}.smk"
+
+
 include: "rules/headmodel.smk"

@@ -1,25 +1,27 @@
 # Python rules: landmarks and head model folder. They run cedalion functions
 # through workflows/scripts/run_step.py (cedalion_workflows), so they need an
-# environment with cedalion; the segmentation target does not.
+# environment with cedalion; the segmentation target does not. They read the
+# segmentation folder only, whichever backend wrote it.
 
 RUN_STEP = "../../../scripts/run_step.py"
 STEPS = "cedalion.dot.steps"
 HEADMODEL_DIR = f"{SAMPLE_DIR}/headmodel"
+SEGMENTATION_DIR = segmentation_dir()
 
 
 rule landmarks:
     """10-10 landmarks on mask_scalp.obj from four fiducials snapped to the scalp.
 
     The MNI152 fiducials mapped through the y_ deformation field of the
-    segmentation are written as the estimate; the landmarks come from the sample's
-    fiducials file, or from the estimate. The report holds the warnings about the
-    fiducials and the scalp.
+    segmentation folder are written as the estimate; the landmarks come from the
+    sample's fiducials file, or from the estimate. The report holds the warnings
+    about the fiducials and the scalp.
     """
     input:
-        scalp_surface=f"{SAMPLE_DIR}/mask_scalp.obj",
-        reference=f"{SAMPLE_DIR}/mask_gray.nii",
+        scalp_surface=f"{SEGMENTATION_DIR}/mask_scalp.obj",
+        reference=f"{SEGMENTATION_DIR}/mask_gray.nii",
         fiducials_mni152=config_path(config["fiducials_mni152"]),
-        mni152_to_native=lambda wc: f"{RESULTS_DIR}/{wc.sample}/y_{base(wc.sample)}.nii",
+        mni152_to_native=f"{SEGMENTATION_DIR}/y_{{sample}}.nii",
         fiducials=fiducials_file,
     output:
         fiducials_estimate=f"{SAMPLE_DIR}/fiducials_estimate.mrk.json",
@@ -38,14 +40,14 @@ rule landmarks:
 rule headmodel:
     """Head model folder: masks, surfaces, vertex table, colors, mapping, manifest."""
     input:
-        masks=lambda wc: masks(wc.sample),
-        scalp_surface=f"{SAMPLE_DIR}/mask_scalp.obj",
-        brain_surface=f"{SAMPLE_DIR}/mask_brain.obj",
-        inflated_surface=f"{SAMPLE_DIR}/cortex_inflated.obj",
-        parcels=f"{SAMPLE_DIR}/parcels.json",
+        masks=[f"{SEGMENTATION_DIR}/mask_{t}.nii" for t in TISSUES],
+        scalp_surface=f"{SEGMENTATION_DIR}/mask_scalp.obj",
+        brain_surface=f"{SEGMENTATION_DIR}/mask_brain.obj",
+        inflated_surface=f"{SEGMENTATION_DIR}/cortex_inflated.obj",
+        parcels=f"{SEGMENTATION_DIR}/parcels.json",
         landmarks=f"{HEADMODEL_DIR}/landmarks.mrk.json",
         mni_deformation=lambda wc: (
-            [f"{RESULTS_DIR}/{wc.sample}/iy_{base(wc.sample)}.nii"]
+            [f"{segmentation_dir(wc.sample)}/iy_{wc.sample}.nii"]
             if SAMPLES[wc.sample]["mni_from"] == "deformation" else []
         ),
     output:

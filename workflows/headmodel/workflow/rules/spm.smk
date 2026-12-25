@@ -1,68 +1,31 @@
-# Image rules: staging, preparation and the MATLAB steps of
-# start_segmentation_cedalion.m (MRIsegmentation v1.2.2), one statement per rule.
+# SPM backend: the MATLAB steps of start_segmentation_cedalion.m (MRIsegmentation
+# v1.3.0), one statement per rule, for the samples with backend spm. Intermediate
+# files stay in <results_dir>/<sample>/; spm_export writes the segmentation folder.
+# The helper functions of these rules are in common.smk.
+
+SPM_SAMPLE_REGEX = sample_regex(SPM_SAMPLES)
 
 
-# ---------------------------------------------------------------------------
-# Staging and host-side preparation (numpy, nibabel)
-# ---------------------------------------------------------------------------
-HOST_ENV = "../envs/host.yaml"
+wildcard_constraints:
+    base=sample_regex(spm_image_stems(SPM_SAMPLES)),
 
 
-rule stage_t1:
-    """Copy (or gunzip) an input image; the original is only read, its SHA256 checked."""
-    input:
-        lambda wc: input_path(SAMPLES[wc.sample]["t1"]),
-    output:
-        temp(f"{SAMPLE_DIR}/input/t1.nii"),
-    log:
-        f"{LOG_DIR}/stage_t1.log",
-    params:
-        sha256=lambda wc: SAMPLES[wc.sample].get("t1_sha256"),
-    conda:
-        HOST_ENV
-    script:
-        "../scripts/stage_image.py"
+ATLAS_DIR = "fullfile(pwd, 'Schaefer2018_Parcellations')"
+ATLAS = config["atlas"]
+BRAIN_SURFACE = config["brain_surface"]
+CAT12 = "fullfile(pwd, 'fieldtrip', 'external', 'spm12', 'toolbox', 'cat12')"
 
+SCALP_VERTICES = int(config["num_scalp_vertices"])
+CORTEX_VERTICES = int(config["cortex_vertices"])
+MAX_VOXEL_VOLUME = config["maxvoxelvolume"]
+MAX_VOXEL_VOLUME = (str(int(MAX_VOXEL_VOLUME)) if float(MAX_VOXEL_VOLUME).is_integer()
+                    else str(MAX_VOXEL_VOLUME))
 
-use rule stage_t1 as stage_t2 with:
-    input:
-        lambda wc: input_path(SAMPLES[wc.sample]["t2"]),
-    output:
-        temp(f"{SAMPLE_DIR}/input/t2.nii"),
-    log:
-        f"{LOG_DIR}/stage_t2.log",
-    params:
-        sha256=lambda wc: SAMPLES[wc.sample].get("t2_sha256"),
-
-
-rule prepare:
-    """Resample (block mean) and erase regions of the T1; a copy without switches."""
-    input:
-        t1=f"{SAMPLE_DIR}/input/t1.nii",
-    output:
-        t1=f"{RESULTS_DIR}/{{sample}}/{{sample}}.nii",
-    log:
-        f"{LOG_DIR}/prepare.log",
-    params:
-        resample_mm=lambda wc: prepare_params(wc).get("resample_mm"),
-        erase=lambda wc: prepare_params(wc).get("erase"),
-    wildcard_constraints:
-        sample=sample_regex([s for s in SAMPLES if not has_t2(s)]),
-    conda:
-        HOST_ENV
-    script:
-        "../scripts/prepare_images.py"
-
-
-use rule prepare as prepare_with_t2 with:
-    input:
-        t1=f"{SAMPLE_DIR}/input/t1.nii",
-        t2=f"{SAMPLE_DIR}/input/t2.nii",
-    output:
-        t1=f"{RESULTS_DIR}/{{sample}}/{{sample}}.nii",
-        t2=f"{RESULTS_DIR}/{{sample}}/T2_{{sample}}.nii",
-    wildcard_constraints:
-        sample=sample_regex([s for s in SAMPLES if has_t2(s)]),
+# the volume mesh, if config volume_meshes is true
+EXTRA_TARGETS["spm"] = lambda sample: (
+    [f"{RESULTS_DIR}/{sample}/mesh6_maxvox{MAX_VOXEL_VOLUME}.msh"]
+    if flag(config["volume_meshes"]) else []
+)
 
 
 # ---------------------------------------------------------------------------
@@ -77,9 +40,9 @@ rule remove_background:
     log:
         f"{LOG_DIR}/remove_background_{{base}}.log",
     params:
-        cmd=lambda wc, input: f"remove_background({cell(input.t1)})",
+        cmd=lambda wc, input: f"remove_background({matlab_cell(input.t1)})",
     wildcard_constraints:
-        sample=with_t2(False),
+        sample=spm_with_t2(False),
     threads: THREADS
     resources:
         mem_mb=MEM_MB,
@@ -95,9 +58,9 @@ use rule remove_background as remove_background_with_t2 with:
         t1=f"{SAMPLE_DIR}/{{base}}_head.nii",
         t2=f"{SAMPLE_DIR}/T2_{{base}}_head.nii",
     params:
-        cmd=lambda wc, input: f"remove_background({cell(input.t1, input.t2)})",
+        cmd=lambda wc, input: f"remove_background({matlab_cell(input.t1, input.t2)})",
     wildcard_constraints:
-        sample=with_t2(True),
+        sample=spm_with_t2(True),
 
 
 ATRA_HOME = config.get("atra_home") or ""
@@ -114,9 +77,9 @@ rule atra:
     log:
         f"{LOG_DIR}/atra_{{base}}.log",
     params:
-        cmd=lambda wc, input: f"preprocessing({cell(input.t1)})",
+        cmd=lambda wc, input: f"preprocessing({matlab_cell(input.t1)})",
     wildcard_constraints:
-        sample=with_t2(False),
+        sample=spm_with_t2(False),
     threads: THREADS
     resources:
         mem_mb=MEM_MB,
@@ -132,9 +95,9 @@ use rule atra as atra_with_t2 with:
         t1=f"{SAMPLE_DIR}/{{base}}_RAS.nii",
         t2=f"{SAMPLE_DIR}/T2_{{base}}_RAS.nii",
     params:
-        cmd=lambda wc, input: f"preprocessing({cell(input.t1, input.t2)})",
+        cmd=lambda wc, input: f"preprocessing({matlab_cell(input.t1, input.t2)})",
     wildcard_constraints:
-        sample=with_t2(True),
+        sample=spm_with_t2(True),
 
 
 # ---------------------------------------------------------------------------
@@ -147,7 +110,7 @@ rule spm_segment:
     """SPM12 unified segmentation with the configured TPM (eTPM by default)."""
     input:
         img=f"{SAMPLE_DIR}/{{base}}.nii",
-        t2=lambda wc: [t2_image(wc.sample)] if has_t2(wc.sample) else [],
+        t2=lambda wc: [spm_t2_image(wc.sample)] if has_t2(wc.sample) else [],
     output:
         SPM_CLASSES,
         seg8=f"{SAMPLE_DIR}/{{base}}_seg8.mat",
@@ -158,18 +121,20 @@ rule spm_segment:
     params:
         cmd=spm_segment_cmd,
         # recorded by Snakemake (cmd is not, it reads input), so a new TPM reruns
-        tpm=lambda wc: tpm(wc.sample)[0],
+        tpm=lambda wc: spm_tpm(wc.sample)[0],
+    wildcard_constraints:
+        sample=SPM_SAMPLE_REGEX,
     threads: THREADS
     resources:
         mem_mb=MEM_MB,
     shell:
-        mriseg_shell(tpm_binds())
+        mriseg_shell(spm_tpm_binds())
 
 
 rule tissue_masks:
     """Andy's tools: binary tissue masks from the SPM classes, then their check."""
     input:
-        lambda wc: [p.format(sample=wc.sample, base=base(wc.sample))
+        lambda wc: [p.format(sample=wc.sample, base=spm_base(wc.sample))
                     for p in SPM_CLASSES],
     output:
         [f"{SAMPLE_DIR}/mask_{t}.nii" for t in TISSUES],
@@ -178,9 +143,11 @@ rule tissue_masks:
     params:
         cmd=lambda wc: (
             f"mysegment({matlab_str(f'{RESULTS_DIR}/{wc.sample}')}, "
-            f"{matlab_str(base(wc.sample))}, true); "
+            f"{matlab_str(spm_base(wc.sample))}, true); "
             f"check_segmentation('masks', {matlab_str(f'{RESULTS_DIR}/{wc.sample}')})"
         ),
+    wildcard_constraints:
+        sample=SPM_SAMPLE_REGEX,
     threads: THREADS
     resources:
         mem_mb=MEM_MB,
@@ -194,7 +161,7 @@ rule tissue_masks:
 rule surface_meshes:
     """iso2mesh surfaces with checks and repairs; mask_scalp.obj for cedalion."""
     input:
-        img=lambda wc: image(wc.sample),
+        img=lambda wc: spm_image(wc.sample),
         masks=[f"{SAMPLE_DIR}/mask_{t}.nii" for t in TISSUES],
     output:
         f"{SAMPLE_DIR}/segmentedmri.mat",
@@ -211,6 +178,8 @@ rule surface_meshes:
         cmd=lambda wc, input: (
             f"create_surface_meshes_cedalion({matlab_str(input.img)}, {SCALP_VERTICES})"
         ),
+    wildcard_constraints:
+        sample=SPM_SAMPLE_REGEX,
     threads: THREADS
     resources:
         mem_mb=MEM_MB,
@@ -221,7 +190,7 @@ rule surface_meshes:
 rule volume_meshes:
     """iso2mesh tetrahedral mesh with tissue labels (NIRFASTer), and its neck variant."""
     input:
-        img=lambda wc: image(wc.sample),
+        img=lambda wc: spm_image(wc.sample),
         masks=[f"{SAMPLE_DIR}/mask_{t}.nii" for t in TISSUES],
     output:
         f"{SAMPLE_DIR}/segmentedmri_hartmut.mat",
@@ -233,6 +202,8 @@ rule volume_meshes:
         f"{LOG_DIR}/volume_meshes.log",
     params:
         cmd=lambda wc, input: f"create_volume_meshes({matlab_str(input.img)}, {MAX_VOXEL_VOLUME})",
+    wildcard_constraints:
+        sample=SPM_SAMPLE_REGEX,
     threads: THREADS
     resources:
         mem_mb=MEM_MB,
@@ -266,6 +237,8 @@ rule cat12:
             "fullfile(cat12_path, 'atlases_surfaces', 'lh.aparc_DK40.freesurfer.annot'), "
             "fullfile(cat12_path, 'templates_MNI152NLin2009cAsym', 'Template_1_Dartel.nii'))"
         ),
+    wildcard_constraints:
+        sample=SPM_SAMPLE_REGEX,
     threads: THREADS
     resources:
         mem_mb=MEM_MB,
@@ -276,8 +249,8 @@ rule cat12:
 rule parcellation:
     """Parcels of config atlas on the CAT12 surface brain_surface; inflated cortex."""
     input:
-        img=lambda wc: image(wc.sample),
-        surfaces=lambda wc: [p.format(sample=wc.sample, base=base(wc.sample))
+        img=lambda wc: spm_image(wc.sample),
+        surfaces=lambda wc: [p.format(sample=wc.sample, base=spm_base(wc.sample))
                              for p in CAT_SURFACES],
     output:
         brain=f"{SAMPLE_DIR}/mask_brain.obj",
@@ -294,6 +267,45 @@ rule parcellation:
             f"label_subject_and_write_json({matlab_str(input.img)}, {ATLAS_DIR}, "
             f"{CORTEX_VERTICES}, [], struct('brain_surface', {matlab_str(BRAIN_SURFACE)}))"
         ),
+    wildcard_constraints:
+        sample=SPM_SAMPLE_REGEX,
+    threads: THREADS
+    resources:
+        mem_mb=MEM_MB,
+    shell:
+        mriseg_shell()
+
+
+# ---------------------------------------------------------------------------
+# Segmentation folder
+# ---------------------------------------------------------------------------
+rule spm_export:
+    """Segmentation folder on the grid of the prepared T1, with segmentation.json.
+
+    export_segmentation crops what remove_background padded and clips the scalp
+    to the volume of the prepared T1.
+    """
+    input:
+        t1=f"{SAMPLE_DIR}/{{sample}}.nii",
+        img=lambda wc: spm_image(wc.sample),
+        masks=[f"{SAMPLE_DIR}/mask_{t}.nii" for t in TISSUES],
+        scalp=f"{SAMPLE_DIR}/mask_scalp.obj",
+        brain=f"{SAMPLE_DIR}/mask_brain.obj",
+        inflated=f"{SAMPLE_DIR}/cortex_inflated.obj",
+        parcels=f"{SAMPLE_DIR}/parcels.json",
+        warp=lambda wc: f"{RESULTS_DIR}/{wc.sample}/y_{spm_base(wc.sample)}.nii",
+        invwarp=lambda wc: f"{RESULTS_DIR}/{wc.sample}/iy_{spm_base(wc.sample)}.nii",
+    output:
+        segmentation_files(),
+    log:
+        f"{LOG_DIR}/spm_export.log",
+    params:
+        cmd=lambda wc, input: (
+            f"export_segmentation({matlab_str(input.t1)}, {matlab_str(input.img)}, "
+            f"{matlab_str(segmentation_dir(wc.sample))})"
+        ),
+    wildcard_constraints:
+        sample=SPM_SAMPLE_REGEX,
     threads: THREADS
     resources:
         mem_mb=MEM_MB,
