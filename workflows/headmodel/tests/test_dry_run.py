@@ -17,14 +17,13 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def dry_run(tmp_path, prepare):
-    """Dry run of target all for one sample with the given prepare switches."""
+def dry_run(tmp_path, keys):
+    """Dry run of target all for one sample with the given lines of sample keys."""
     t1 = tmp_path / "t1.nii"
     nib.save(nib.Nifti1Image(np.zeros((4, 4, 4), np.float32), np.eye(4)), t1)
     samples = tmp_path / "samples.yaml"
-    switches = "".join(f"      {key}: true\n" for key in prepare)
     samples.write_text(
-        f"samples:\n  subj:\n    t1: {t1}\n    prepare:\n{switches}"
+        f"samples:\n  subj:\n    t1: {t1}\n{keys}"
         "    mni_from: mni152\n    fiducials: estimate\n"
     )
     return subprocess.run(
@@ -36,26 +35,44 @@ def dry_run(tmp_path, prepare):
 
 
 @pytest.mark.parametrize(
-    "prepare, base",
+    "switches, base",
     [
         (["background_removal"], "subj_head"),
         (["atra"], "subj_RAS"),
         (["background_removal", "atra"], "subj_head_RAS"),
     ],
 )
-def test_renamed_image_resolves_to_one_segmentation_job(tmp_path, prepare, base):
+def test_renamed_image_resolves_to_one_segmentation_job(tmp_path, switches, base):
     """The SPM outputs c1<base>.nii etc. match only the image of the sample.
 
     remove_background and atra rename the image to <name>_head and <name>_RAS.
     A base wildcard that accepts any name also matches c1<sample>_head.nii as the
     output of remove_background with base c1<sample>, and the DAG is ambiguous.
     """
-    result = dry_run(tmp_path, prepare)
+    keys = "    spm:\n" + "".join(f"      {key}: true\n" for key in switches)
+    result = dry_run(tmp_path, keys)
     output = result.stdout + result.stderr
     assert "AmbiguousRuleException" not in output
     assert result.returncode == 0, output
     assert f"base={base}" in output
     assert "base=c1" not in output
+
+
+@pytest.mark.parametrize(
+    "keys, key",
+    [
+        ("    prepare:\n      background_removal: true\n", "background_removal"),
+        ("    prepare:\n      atra: true\n", "atra"),
+        ("    tpm: TPM\n", "tpm"),
+    ],
+    ids=["prepare background_removal", "prepare atra", "tpm"],
+)
+def test_spm_options_outside_key_spm_are_rejected(tmp_path, keys, key):
+    """Options of the spm backend are valid only under the sample's key spm."""
+    result = dry_run(tmp_path, keys)
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert f"'{key}' was unexpected" in output, output
 
 
 def test_test_config_dry_run_resolves(tmp_path):

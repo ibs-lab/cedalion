@@ -6,13 +6,13 @@
 #     resample_mm          block mean to this voxel size (integer multiple)
 #     erase                boxes in world mm, {x: [min, max], y: [...], z: [...]},
 #                          set to zero in every contrast before the segmentation
-#     background_removal   spm backend: remove_background of the pipeline (pads
-#                          cut faces, renames outputs to <name>_head)
-#     atra                 spm backend: ACPC alignment with ATRA (needs config
-#                          atra_home)
 #   backend                rules file that writes the segmentation folder;
 #                          default config backend (spm)
-#   tpm                    overrides config spm_tpm (spm backend)
+#   spm (all optional, off by default; backend spm only)
+#     background_removal   remove_background of the pipeline (pads cut faces,
+#                          renames outputs to <name>_head)
+#     atra                 ACPC alignment with ATRA (needs config atra_home)
+#     tpm                  overrides config spm_tpm
 #   mni_from               mni152 | mni305 | deformation (see README.md)
 #   ras_crs                name of the RAS coordinate system in the manifest
 #   fiducials              required: markup file with Nz, Iz, LPA, RPA in the
@@ -20,8 +20,8 @@
 #                          of config fiducials_mni152 mapped through the y_
 #                          deformation field of the segmentation (see
 #                          README.md for picking them from there)
-# Relative paths of fiducials and tpm start in workflows/headmodel in this sheet,
-# in the working directory in a sheet of your own.
+# Relative paths of fiducials and spm tpm start in workflows/headmodel in this
+# sheet, in the working directory in a sheet of your own.
 
 # Marker rods of the ICBM-152 2020 templates: a bar at |x| = 86 to 94 mm and
 # y = -47 to -9 mm above each ear, from the helix (z = -18 mm) up to z = 92 mm.
@@ -44,6 +44,7 @@ samples:
     t1_sha256: 81a80619f6714c8a101847ce51c47e8e87e06324bad4188200e6aeb127511ace
     prepare:
       erase: *colin27_bar
+    spm:
       background_removal: true
     mni_from: mni305
     ras_crs: mni
@@ -58,6 +59,7 @@ samples:
     t2_sha256: d33aeb2b4028e88abfd3bd8011913e915b81853a87e6ce9126faaad1192b56e9
     prepare:
       resample_mm: 1
+    spm:
       background_removal: true
     mni_from: mni305
     ras_crs: mni

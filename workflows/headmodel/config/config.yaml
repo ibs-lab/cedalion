@@ -32,7 +32,7 @@ container:
   extra_args: ""
 
 # Tissue probability map of SPM's segmentation: eTPM (pipeline default), TPM
-# (SPM12's own) or a path to a 6-class map. Per sample: key tpm.
+# (SPM12's own) or a path to a 6-class map. Per sample: key spm: tpm.
 spm_tpm: eTPM
 
 # Vertex counts of the scalp surface mesh and of the CAT12 cortex surface
@@ -52,7 +52,8 @@ brain_surface: pial
 # supports only Schaefer17_600.
 atlas: Schaefer17_600
 
-# ATRA (prepare: atra) is in no image; give the folder of an ATRA installation.
+# ATRA (per sample spm: atra) is in no image; give the folder of an ATRA
+# installation.
 atra_home: null
 
 # Defaults of the per-sample keys mni_from and ras_crs (see samples.yaml);

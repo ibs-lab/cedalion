@@ -95,9 +95,10 @@ def load_samples(fname, shipped):
 
     The schema checks names, keys and types. Checked here: the SHA256 digests,
     because YAML reads an unquoted digest of digits as a number and the schema
-    message would not say to quote it, and atra, which needs config atra_home.
-    The files fiducials (unless estimate) and tpm become absolute paths: in the
-    shipped sheet relative to workflows/headmodel, else to the working directory.
+    message would not say to quote it; that the key spm comes with backend spm;
+    and spm atra, which needs config atra_home. The files fiducials (unless
+    estimate) and spm tpm become absolute paths: in the shipped sheet relative to
+    workflows/headmodel, else to the working directory.
     """
     with open(fname) as fin:
         sheet = yaml.safe_load(fin) or {}
@@ -107,8 +108,6 @@ def load_samples(fname, shipped):
     for name, sample in samples.items():
         if sample["fiducials"] != "estimate":
             sample["fiducials"] = resolve(sample["fiducials"])
-        if sample.get("tpm") not in (None, "eTPM", "TPM"):
-            sample["tpm"] = resolve(sample["tpm"])
         for key in ("t1_sha256", "t2_sha256"):
             digest = sample.get(key)
             if digest is not None and not (
@@ -122,8 +121,15 @@ def load_samples(fname, shipped):
         sample.setdefault("backend", config["backend"])
         sample.setdefault("mni_from", config["mni_from"])
         sample.setdefault("ras_crs", config["ras_crs"])
-        if sample["prepare"].get("atra") and not config.get("atra_home"):
-            raise ValueError(f"sample {name}: prepare atra needs config atra_home")
+        if "spm" in sample and sample["backend"] != "spm":
+            raise ValueError(
+                f"sample {name}: key spm needs backend spm, got {sample['backend']!r}"
+            )
+        spm = sample["spm"] = sample.get("spm") or {}
+        if spm.get("tpm") not in (None, "eTPM", "TPM"):
+            spm["tpm"] = resolve(spm["tpm"])
+        if spm.get("atra") and not config.get("atra_home"):
+            raise ValueError(f"sample {name}: spm atra needs config atra_home")
     return samples
 
 
@@ -151,11 +157,11 @@ def spm_base(sample):
     The prepared T1 is <sample>.nii; background removal appends _head, ATRA _RAS,
     as the pipeline names its outputs. The T2 is T2_<base>.nii at every stage.
     """
-    prepare = SAMPLES[sample]["prepare"]
+    options = SAMPLES[sample]["spm"]
     stem = sample
-    if prepare.get("background_removal"):
+    if options.get("background_removal"):
         stem += "_head"
-    if prepare.get("atra"):
+    if options.get("atra"):
         stem += "_RAS"
     return stem
 
@@ -272,7 +278,7 @@ def matlab_str(path):
 
 def spm_tpm(sample):
     """MATLAB expression of the tissue probability map and its host folder."""
-    choice = SAMPLES[sample].get("tpm") or config["spm_tpm"]
+    choice = SAMPLES[sample]["spm"].get("tpm") or config["spm_tpm"]
     if choice == "eTPM":
         return "fullfile(pwd, 'Huang_et_al_2013', 'eTPM.nii')", None
     if choice == "TPM":

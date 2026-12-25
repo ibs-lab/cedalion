@@ -45,16 +45,21 @@ $defs:
             items:
               $ref: "#/$defs/box"
             minItems: 1
+        additionalProperties: false
+      backend:
+        description: rules file rules/<backend>.smk; default config backend
+        enum: [spm]
+      spm:
+        description: options of the spm backend
+        type: [object, "null"]
+        properties:
           background_removal:
             type: boolean
           atra:
             type: boolean
+          tpm:
+            type: string
         additionalProperties: false
-      tpm:
-        type: string
-      backend:
-        description: rules file rules/<backend>.smk; default config backend
-        enum: [spm]
       mni_from:
         enum: [mni152, mni305, deformation]
       ras_crs:
