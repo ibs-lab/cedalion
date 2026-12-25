@@ -1,17 +1,22 @@
 # Head models from an MRI
 
 A Snakemake workflow that turns a T1 (and an optional T2) into a head model folder
-for `cedalion.dot.TwoSurfaceHeadModel.from_manifest`. The MATLAB steps run in the
-license-free image of [MRIsegmentation](https://github.com/harmening/MRIsegmentation)
-(`ghcr.io/harmening/mrisegmentation:v1.2.2`), one `mriseg "<statement>"` call per
+for `cedalion.dot.TwoSurfaceHeadModel.from_manifest`. A segmentation backend, chosen
+per sample, writes the [segmentation folder](#the-segmentation-folder); the cedalion
+rules read only that folder. The one backend so far, `spm`, runs the MATLAB steps in
+the license-free image of
+[MRIsegmentation](https://github.com/harmening/MRIsegmentation)
+(`ghcr.io/harmening/mrisegmentation:v1.3.0`), one `mriseg "<statement>"` call per
 rule.
 
 ## Layout
 
 ```
 workflow/Snakefile      targets all and segmentation
-workflow/rules/         common.smk (samples, paths, container runner),
-                        segmentation.smk (image rules), headmodel.smk (cedalion rules)
+workflow/rules/         common.smk (samples, paths, segmentation folder, container
+                        runner), prepare.smk (staging and preparation of the T1),
+                        <backend>.smk (one per backend: spm.smk),
+                        headmodel.smk (cedalion rules)
 workflow/scripts/       host scripts: stage_image.py, prepare_images.py
                         (numpy and nibabel only)
 workflow/schemas/       JSON schemas of config.yaml and samples.yaml
@@ -55,10 +60,11 @@ The module fills that key with the defaults of `config/config.yaml` and leaves t
 other keys of the study config alone. Relative paths in it start in the working
 directory, as in a standalone run.
 
-The target `segmentation` runs every rule of the image and imports nothing from
-cedalion: the host needs Snakemake, numpy, nibabel and Docker (or Apptainer). The
-default target adds the cedalion rules `landmarks` and `headmodel`; run it in the
-cedalion environment. Give Docker 16 GB of memory and run one sample at a time.
+The target `segmentation` runs the rules of the backend up to the segmentation folder
+and imports nothing from cedalion: the host needs Snakemake, numpy, nibabel and
+Docker (or Apptainer). The default target adds the cedalion rules `landmarks` and
+`headmodel`; run it in the cedalion environment. Give Docker 16 GB of memory and run
+one sample at a time.
 
 Paths and switches go to `config/config.yaml` or the command line:
 
@@ -79,17 +85,11 @@ the entries shipped with the workflow, with the SHA256 of each MNI download.
 - `mni305`: the image is in MNI305 space (Colin27), the coordinates go through
   `cedalion.dot.utils.mni305_to_mni152`;
 - `deformation`: individual heads, the coordinates come from the `iy_` deformation
-  field of the segmentation and so lie in its template space; with the
-  MRIsegmentation image that is the space of SPM's template.
+  field of the segmentation folder and so lie in its template space; with the
+  `spm` backend that is the space of SPM's template.
 
-Config `brain_surface` chooses the CAT12 cortex surface of `mask_brain.obj`:
-`pial` (default), `mid` or `white`. `pial` matches the FreeSurfer pial surface
-of cedalion's current default head models. `cortex_inflated.obj` is the inflated
-white surface with the vertex order of `mask_brain.obj`, whatever `brain_surface` is.
-
-The parcels come from config `atlas`. The image's `label_subject_and_write_json.m`
-hard-codes `Schaefer17_600` and takes no atlas argument, so the schema allows only
-that value.
+`backend` names the rules file that writes the segmentation folder of the sample
+(default: config `backend`, `spm`).
 
 ### Fiducials
 
@@ -130,16 +130,77 @@ For a new head:
 3. Set `fiducials: resources/fiducials/<sample>.mrk.json` in the sample sheet and
    rerun from `landmarks`: `snakemake --cores 1 -R landmarks`.
 
+## The segmentation folder
+
+Every backend writes `<results_dir>/<sample>/segmentation/`:
+
+| File | Content |
+|---|---|
+| `mask_{air,skin,bone,csf,gray,white}.nii` | zero or non-zero after the header's scaling (non-zero is the tissue), disjoint, shape and affine of the prepared T1 `<results_dir>/<sample>/<sample>.nii` |
+| `mask_scalp.obj` | scalp, vertices as 1-based voxel indices of that grid |
+| `mask_brain.obj` | cortex surface chosen by `brain_surface`, left hemisphere first, same convention |
+| `cortex_inflated.obj` | inflated cortex in mm, vertex order and faces of `mask_brain.obj` |
+| `parcels.json` | one entry per parcel: `Vertices` (0-based), `Color`, `Label`, `Region` |
+| `y_<sample>.nii`, `iy_<sample>.nii` | MNI152-to-native and native-to-MNI152 deformation fields (X, Y, Z, 1, 3) |
+| `segmentation.json` | `format_version`, `pipeline` (name of the software that wrote the folder), `version`, `tools`, and what it reports about the run |
+
+A backend may write more files there (`cortex_{pial,mid,white}.obj`); the cedalion
+rules ignore them. Intermediate files of a backend stay in `<results_dir>/<sample>/`.
+
+## The spm backend
+
+`rules/spm.smk` runs `start_segmentation_cedalion.m` of MRIsegmentation one statement
+per rule and ends with `spm_export`. That rule calls `export_segmentation` of the
+image, which crops what `remove_background` padded, clips the scalp to the volume of
+the prepared T1 and writes `segmentation.json`. Its options:
+
+- config `container`: the image (`image` for Docker, `apptainer_image` for
+  Apptainer);
+- config `spm_tpm`, per sample `tpm`: the tissue probability map of SPM's
+  segmentation, `eTPM` (default), `TPM` or a path to a 6-class map;
+- per sample `prepare: background_removal` and `prepare: atra` (with config
+  `atra_home`), which rename the segmented image to `<name>_head` and `<name>_RAS`;
+- config `num_scalp_vertices` and `cortex_vertices`: vertex counts of the scalp and
+  of the CAT12 cortex;
+- config `brain_surface`: the CAT12 cortex surface of `mask_brain.obj`, `pial`
+  (default), `mid` or `white`. `pial` matches the FreeSurfer pial surface of
+  cedalion's current default head models. `cortex_inflated.obj` is the inflated
+  white surface with the vertex order of `mask_brain.obj`, whatever `brain_surface`
+  is;
+- config `atlas`: the parcels. The image's `label_subject_and_write_json.m`
+  hard-codes `Schaefer17_600` and takes no atlas argument, so the schema allows only
+  that value;
+- config `volume_meshes` and `maxvoxelvolume`: the tetrahedral mesh
+  `<results_dir>/<sample>/mesh6_maxvox<maxvoxelvolume>.msh`, a target of
+  `segmentation` beside the folder.
+
+## Adding a backend
+
+1. Write `workflow/rules/<backend>.smk`. Its rules take the prepared T1 (and
+   `T2_<sample>.nii` for samples with a T2), keep their intermediate files in
+   `<results_dir>/<sample>/` and end with one rule whose outputs are
+   `segmentation_files()` (`common.smk`), constrained to the samples with
+   `backend: <backend>`. The rules can run an image with `runner(image,
+   apptainer_image, ...)` of `common.smk`. Files to build beside the folder go to
+   `EXTRA_TARGETS["<backend>"]`. Helper functions of the rules go to `common.smk`,
+   named after the backend, because `snakemake --lint` asks for rules and functions
+   in separate files.
+2. Add `<backend>` to the `backend` enums of `workflow/schemas/config.schema.yaml`
+   and `workflow/schemas/samples.schema.yaml`.
+
+The Snakefile includes the rules file of every backend that a sample uses.
+
 ## Rules
 
 | Rule | Runs in | Output |
 |---|---|---|
 | `stage_t1`, `stage_t2` | host | copy or gunzip of the input, SHA256 checked |
 | `prepare`, `prepare_with_t2` | host | `resample_mm`, `erase` |
-| `remove_background`, `atra` (and `_with_t2`) | image | optional, `<name>_head`, `<name>_RAS` |
-| `spm_segment`, `tissue_masks` | image | SPM segmentation, deformations, masks |
-| `surface_meshes`, `volume_meshes` | image | scalp surface, tetrahedral mesh |
-| `cat12`, `parcellation` | image | `mask_brain.obj`, `cortex_inflated.obj`, `parcels.json` |
+| `remove_background`, `atra` (and `_with_t2`) | image (spm) | optional, `<name>_head`, `<name>_RAS` |
+| `spm_segment`, `tissue_masks` | image (spm) | SPM segmentation, deformations, masks |
+| `surface_meshes`, `volume_meshes` | image (spm) | scalp surface, tetrahedral mesh |
+| `cat12`, `parcellation` | image (spm) | `mask_brain.obj`, `cortex_inflated.obj`, `parcels.json` |
+| `spm_export` | image (spm) | `segmentation/` |
 | `landmarks` | cedalion | `fiducials_estimate.mrk.json`, `fiducials_report.json`, `landmarks.mrk.json` on the scalp |
 | `headmodel` | cedalion | `headmodel/` with `headmodel_manifest.json` |
 
@@ -147,9 +208,9 @@ Each image rule builds its own `docker run` (or `apptainer exec`) line instead o
 Snakemake's `container:` directive. Snakemake runs `container:` jobs only through
 Apptainer, which does not run on macOS, and it has no local Docker runner. The
 line runs the job as the calling user (`--user $(id -u):$(id -g)`), so the files
-belong to you, and mounts the results folder at the same path, so the MATLAB
-statements use host paths. Each job gets its own `TMPDIR`, because iso2mesh writes
-fixed file names.
+belong to you, and mounts the results folder at the same path, so the commands use
+host paths. Each job gets its own `TMPDIR`, because iso2mesh writes fixed file
+names.
 
 So `snakemake --lint` reports a missing `container:` or `conda:` directive for
 these rules, and for `landmarks` and `headmodel`, which run in the cedalion
