@@ -1,0 +1,92 @@
+# Template heads of Colin27 (1998 and 2008 releases) and ICBM-152 2020
+# (symmetric and asymmetric), from the unmodified MNI downloads. Image paths are
+# relative to config input_dir. Keys per sample:
+#   t1, t2 (optional)      image paths; t1_sha256, t2_sha256 checked when staged
+#   prepare (all optional, off by default)
+#     resample_mm          block mean to this voxel size (integer multiple)
+#     erase                boxes in world mm, {x: [min, max], y: [...], z: [...]},
+#                          set to zero in every contrast before the segmentation
+#   backend                spm | freesurfer: rules file that writes the
+#                          segmentation folder; default config backend (spm)
+#   spm (all optional, off by default; backend spm only)
+#     background_removal   remove_background of the pipeline (pads cut faces,
+#                          renames outputs to <name>_head)
+#     atra                 ACPC alignment with ATRA (needs config spm:
+#                          atra_home)
+#     tpm                  overrides config spm: tpm
+#   mni_from               mni152 | mni305 | deformation (see README.md)
+#   ras_crs                name of the RAS coordinate system in the manifest
+#   fiducials              required: markup file with Nz, Iz, LPA, RPA in the
+#                          RAS of the image, or estimate: the MNI152 fiducials
+#                          of config fiducials_mni152 mapped through the y_
+#                          deformation field of the segmentation (see
+#                          README.md for picking them from there)
+# Relative paths of fiducials and spm tpm start in workflows/headmodel in this
+# sheet, in the working directory in a sheet of your own.
+
+# Marker rods of the ICBM-152 2020 templates: a bar at |x| = 86 to 94 mm and
+# y = -47 to -9 mm above each ear, from the helix (z = -18 mm) up to z = 92 mm.
+# The boxes add a margin; at |x| = 86 to 87 mm they reach into the scalp between
+# z = -18 and 16 mm. The ear below z = -18 mm is kept.
+icbm152_rods: &icbm152_rods
+  - {x: [-96, -86], y: [-70, 5], z: [-18, 110]}
+  - {x: [86, 96], y: [-70, 5], z: [-18, 110]}
+
+# Part of the bright bar above the vertex of the Colin27 1998 image that SPM
+# classifies as gray and white matter.
+colin27_bar: &colin27_bar
+  - {x: [-90, -60], y: [-10, 12], z: [103, 108]}
+
+samples:
+  # Colin27 1998, https://nist.mni.mcgill.ca/colin-27-average-brain/
+  # https://packages.bic.mni.mcgill.ca/mni-models/colin27/mni_colin27_1998_nifti.zip
+  colin27_1998:
+    t1: mni_colin27_1998_nifti/colin27_t1_tal_lin.nii
+    t1_sha256: 81a80619f6714c8a101847ce51c47e8e87e06324bad4188200e6aeb127511ace
+    prepare:
+      erase: *colin27_bar
+    spm:
+      background_removal: true
+    mni_from: mni305
+    ras_crs: mni
+    fiducials: resources/fiducials/colin27.mrk.json
+
+  # Colin27 2008, https://nist.mni.mcgill.ca/colin-27-average-brain-2008/
+  # https://packages.bic.mni.mcgill.ca/mni-models/colin27/mni_colin27_2008_nifti.zip
+  colin27_2008:
+    t1: mni_colin27_2008_nifti/colin27_t1_tal_hires.nii
+    t1_sha256: 10b86cacc27ce5506061c4d638d65046d41a63d23efe5c334e70fe6d37972e7f
+    t2: mni_colin27_2008_nifti/colin27_t2_tal_hires.nii
+    t2_sha256: d33aeb2b4028e88abfd3bd8011913e915b81853a87e6ce9126faaad1192b56e9
+    prepare:
+      resample_mm: 1
+    spm:
+      background_removal: true
+    mni_from: mni305
+    ras_crs: mni
+    fiducials: resources/fiducials/colin27.mrk.json
+
+  # ICBM 2020 nonlinear symmetric,
+  # https://nist.mni.mcgill.ca/icbm-152-extended-nonlinear-atlases-2020/
+  # https://www.bic.mni.mcgill.ca/~vfonov/icbm/2020/icbm152_ext55_model_sym_2020_nifti.zip
+  icbm152_sym:
+    t1: icbm152_ext55_model_sym_2020/mni_icbm152_t1_tal_nlin_sym_55_ext.nii
+    t1_sha256: bad3611afb49e226e33463bbd9036ec14038675ad2f12aba010945681e36cb07
+    prepare:
+      erase: *icbm152_rods
+    mni_from: mni152
+    ras_crs: mni
+    fiducials: resources/fiducials/icbm152.mrk.json
+
+  # ICBM 2020 nonlinear asymmetric,
+  # https://nist.mni.mcgill.ca/icbm-152-extended-nonlinear-atlases-2020/
+  # https://www.bic.mni.mcgill.ca/~vfonov/icbm/2020/icbm152_ext55_model_asym_2020_nifti.zip
+  icbm152_asym:
+    # T1 alone: with the T2, SPM segments the air cavities as bone.
+    t1: icbm152_ext55_model_asym_2020/mni_icbm152_t1_tal_nlin_asym_55_ext.nii
+    t1_sha256: 3072bfd5b62fb85ffab84e3e4cd3db1653c3627cea8eb2b08776bfd41044a424
+    prepare:
+      erase: *icbm152_rods
+    mni_from: mni152
+    ras_crs: mni
+    fiducials: resources/fiducials/icbm152.mrk.json

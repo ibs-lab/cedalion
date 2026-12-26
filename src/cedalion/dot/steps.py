@@ -1,16 +1,24 @@
 """Workflow-callable DOT processing steps."""
 
 import dataclasses
+import gzip
 import json
+import shutil
 import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import nibabel as nib
 import numpy as np
 import pandas as pd
 import pyvista as pv
+import scipy.io
+import scipy.sparse
+import scipy.spatial
 import statsmodels.api as sm
+import trimesh
 import xarray as xr
+from scipy.ndimage import map_coordinates
 from statsmodels.stats.multitest import fdrcorrection
 
 import cedalion.dataclasses as cdc
@@ -28,8 +36,12 @@ from cedalion.dot.image_recon import (
     ImageRecon,
     estimate_alpha_meas,
 )
-from cedalion.io.anatomy import HEADMODEL_MANIFEST
+from cedalion.dot.utils import mni305_to_mni152
+from cedalion.geometry.landmarks import LandmarksBuilder1010
+from cedalion.geometry.meshing import parcel_aware_voxels_to_vertices_map
+from cedalion.io.anatomy import HEADMODEL_MANIFEST, read_parcellations
 from cedalion.io.forward_model import load_Adot
+from cedalion.io.probe_geometry import read_mrk_json, save_mrk_json
 from cedalion.sigproc.quality import measurement_variance
 from cedalion.vis.blocks import plot_surface
 from cedalion.physunits import parse_quantity
@@ -1205,3 +1217,469 @@ def image_visualization(
 
     plotter.screenshot(str(output_figure))
     plotter.close()
+
+
+# Steps that assemble a head model folder from an MRIsegmentation run
+# (start_segmentation_cedalion), called by workflows/headmodel.
+
+# masks of the pipeline under the segmentation types of the shipped head models
+MASK_FILES = {
+    "csf": "mask_csf.nii",
+    "gm": "mask_gray.nii",
+    "scalp": "mask_skin.nii",
+    "skull": "mask_bone.nii",
+    "wm": "mask_white.nii",
+}
+AIR_MASK = "mask_air.nii"
+SCALP_SURFACE = "mask_scalp.obj"
+BRAIN_SURFACE = "mask_brain.obj"
+INFLATED_SURFACE = "cortex_inflated.obj"
+VERTEX_COORDINATES = "brain_vertex_coordinates.csv"
+PARCEL_COLORS = "parcel_colors.json"
+VOXEL_TO_VERTEX = "voxel_to_vertex_brain.mtx.gz"
+LANDMARKS = "landmarks.mrk.json"
+
+FIDUCIALS = ("Nz", "Iz", "LPA", "RPA")
+# parcels without voxels and colors, matched as in TwoSurfaceHeadModel
+MEDIAL_WALL_PATTERN = "Background|Medial_Wall"
+
+_MNI_SOURCES = ("mni152", "mni305", "deformation")
+
+
+def _optional(path) -> str | None:
+    """A path from a Snakemake input that may be absent (empty list or None)."""
+    if path is None or isinstance(path, str):
+        return path or None
+    path = list(path)
+    if len(path) > 1:
+        raise ValueError(f"expected at most one file, got {path}")
+    return str(path[0]) if path else None
+
+
+def _load_obj(path) -> trimesh.Trimesh:
+    return trimesh.load(path, process=False, force="mesh")
+
+
+def _surface_ras(obj_file, affine) -> trimesh.Trimesh:
+    """A pipeline OBJ (1-based voxel indices) as a mesh in RAS mm."""
+    mesh = _load_obj(obj_file)
+    ras = nib.affines.apply_affine(affine, np.asarray(mesh.vertices) - 1.0)
+    return trimesh.Trimesh(ras, mesh.faces, process=False)
+
+
+def _is_medial_wall(names) -> np.ndarray:
+    return pd.Series(names, dtype=str).str.contains(
+        MEDIAL_WALL_PATTERN, case=False
+    ).to_numpy()
+
+
+def _sample_deformation(field: str | Path, positions_mm: np.ndarray) -> np.ndarray:
+    """Values of an SPM deformation field at world positions (trilinear).
+
+    An SPM deformation (``y_*.nii``, ``iy_*.nii``) stores at each voxel of its own
+    grid the world position in another space, as a 5-D image (X, Y, Z, 1, 3).
+
+    Args:
+        field: The deformation NIfTI.
+        positions_mm: World positions on the grid of the field, shape (N, 3).
+
+    Returns:
+        The mapped positions in mm, shape (N, 3).
+
+    Raises:
+        ValueError: If the field is not a deformation or a position lies outside
+            its grid.
+    """
+    image = nib.load(field)
+    if image.ndim != 5 or image.shape[3:] != (1, 3):
+        raise ValueError(f"{field} is no SPM deformation field (X, Y, Z, 1, 3).")
+    ijk = nib.affines.apply_affine(np.linalg.inv(image.affine), positions_mm)
+    upper = np.array(image.shape[:3]) - 1
+    outside = np.any((ijk < -0.5) | (ijk > upper + 0.5), axis=1)
+    if outside.any():
+        raise ValueError(
+            f"{outside.sum()} positions lie outside the grid of {field}; is it the "
+            "field of this image (iy_ maps native to MNI, y_ MNI to native)?"
+        )
+    data = np.asarray(image.dataobj, dtype=np.float32)[:, :, :, 0, :]
+    return np.stack(
+        [map_coordinates(data[..., c], ijk.T, order=1, mode="nearest")
+         for c in range(3)],
+        axis=1,
+    )
+
+
+def _vertex_mni152(
+    vertices_ras: np.ndarray, mni_from: str, deformation: str | Path | None = None
+) -> np.ndarray:
+    """MNI152 coordinates of positions given in the RAS of the image.
+
+    Args:
+        vertices_ras: Positions in the RAS of the segmented image, mm, shape (N, 3).
+        mni_from: How the image RAS relates to MNI152:
+            ``"mni152"`` the image RAS is MNI152 (ICBM-152 templates);
+            ``"mni305"`` the image RAS is MNI305 (Colin27), mapped with
+            :data:`cedalion.dot.utils.mni305_to_mni152`;
+            ``"deformation"`` the ``iy_`` deformation field of the segmentation is
+            sampled at the positions. It lands in the template space of the
+            registration that wrote the field, which need not be the RAS of a
+            particular MNI152 template.
+        deformation: The ``iy_`` field, required for ``"deformation"``.
+
+    Returns:
+        MNI152 coordinates in mm, shape (N, 3).
+
+    Raises:
+        ValueError: If ``mni_from`` is unknown, or ``"deformation"`` comes without
+            the field.
+    """
+    if mni_from == "mni152":
+        return np.asarray(vertices_ras, dtype=float)
+    if mni_from == "mni305":
+        matrix = mni305_to_mni152.pint.dequantify().values
+        return nib.affines.apply_affine(matrix, vertices_ras)
+    if mni_from == "deformation":
+        if deformation is None:
+            raise ValueError("mni_from 'deformation' needs the iy_ deformation field.")
+        return _sample_deformation(deformation, vertices_ras)
+    raise ValueError(f"mni_from must be one of {_MNI_SOURCES}, got {mni_from!r}.")
+
+
+def _vertex_parcels(parcels_json: str | Path, nvertices: int) -> np.ndarray:
+    """Parcel name of every vertex of the brain surface, from ``parcels.json``.
+
+    Args:
+        parcels_json: ``parcels.json`` of the run, 0-based vertex indices.
+        nvertices: Number of vertices of the brain surface.
+
+    Returns:
+        Parcel names in vertex order.
+
+    Raises:
+        ValueError: Unless every vertex is in exactly one parcel.
+    """
+    parcels = read_parcellations(parcels_json)
+    vertices = parcels["Vertices"].to_numpy()
+    outside = (vertices < 0) | (vertices >= nvertices)
+    counts = np.bincount(vertices[~outside], minlength=nvertices)
+    if outside.any() or np.any(counts != 1):
+        raise ValueError(
+            f"{parcels_json}: {np.sum(counts == 0)} vertices are in no parcel, "
+            f"{np.sum(counts > 1)} in more than one, and {outside.sum()} indices "
+            f"lie outside 0..{nvertices - 1}."
+        )
+    return parcels["Label"].to_numpy().astype(str)
+
+
+def _parcel_colors(parcels_json: str | Path) -> dict[str, list[int]]:
+    """8-bit colors of the parcels in file order, without the medial wall.
+
+    Names as :func:`~cedalion.io.anatomy.read_parcellations` returns them, colors
+    as the file writes them.
+
+    Args:
+        parcels_json: ``parcels.json`` with a ``Color`` (RGB in 0..1) per parcel.
+
+    Returns:
+        Mapping of parcel name to ``[r, g, b]`` in 0..255, the format of the
+        shipped ``parcel_colors.json``.
+    """
+    entries = json.loads(Path(parcels_json).read_text())
+    labels = read_parcellations(parcels_json)["Label"]
+    # explode repeats the row index of the file entry for every vertex
+    labels = labels[~labels.index.duplicated()].sort_index()
+    return {
+        name: [int(round(255 * c)) for c in entries[row]["Color"]]
+        for row, name, medial in zip(labels.index, labels, _is_medial_wall(labels))
+        if not medial
+    }
+
+
+def _brain_voxel_to_vertex(
+    brain_mask: np.ndarray,
+    affine: np.ndarray,
+    brain_ras: trimesh.Trimesh,
+    vertex_parcels: np.ndarray,
+) -> scipy.sparse.coo_array:
+    """Parcel-aware mapping of brain voxels onto cortex vertices.
+
+    Each voxel takes the parcel of its nearest vertex. Then
+    :func:`~cedalion.geometry.meshing.parcel_aware_voxels_to_vertices_map` maps it
+    onto the nearest vertex of that parcel after projection onto the surface, and
+    voxel stealing gives every parcel vertex at least one voxel. Voxels of the
+    medial wall stay unmapped.
+
+    Args:
+        brain_mask: Boolean volume (gm | wm).
+        affine: Voxel-to-RAS transform of the mask.
+        brain_ras: Cortex surface in RAS mm.
+        vertex_parcels: Parcel name of every vertex.
+
+    Returns:
+        Sparse matrix (number of grid voxels, number of vertices) with a one for
+        each mapped voxel, rows in C order of the grid as in
+        :func:`cedalion.dot.utils.map_segmentation_mask_to_surface`.
+    """
+    flat_index = np.flatnonzero(brain_mask)
+    voxel_ijk = np.column_stack(np.unravel_index(flat_index, brain_mask.shape))
+    voxel_ras = nib.affines.apply_affine(affine, voxel_ijk)
+
+    vertex_parcels = np.asarray(vertex_parcels).astype(str)
+    skip_parcels = tuple(np.unique(vertex_parcels[_is_medial_wall(vertex_parcels)]))
+    _, nearest = scipy.spatial.KDTree(brain_ras.vertices).query(voxel_ras, workers=-1)
+
+    surface = cdc.TrimeshSurface(brain_ras, "ras", cedalion.units.mm)
+    surface.vertex_coords["parcel"] = vertex_parcels
+    cell_coords = xr.DataArray(
+        voxel_ras,
+        dims=("label", "ras"),
+        coords={"label": np.arange(len(voxel_ras)),
+                "parcel": ("label", vertex_parcels[nearest])},
+    ).pint.quantify("mm")
+    voxel_to_vertex, _ = parcel_aware_voxels_to_vertices_map(
+        surface, cell_coords, skip_parcels=skip_parcels, voxel_stealing=True
+    )
+    voxel_to_vertex = np.asarray(voxel_to_vertex.values)
+    mapped = voxel_to_vertex >= 0
+    return scipy.sparse.coo_array(
+        (np.ones(mapped.sum()), (flat_index[mapped], voxel_to_vertex[mapped])),
+        shape=(brain_mask.size, len(brain_ras.vertices)),
+    )
+
+
+def make_landmarks(
+    scalp_surface: str,
+    reference: str,
+    fiducials_mni152: str,
+    mni152_to_native: str,
+    fiducials_estimate: str,
+    landmarks: str,
+    fiducials_report: str,
+    fiducials: str | None = None,
+    max_snap_mm: float = 20.0,
+    max_estimate_distance_mm: float = 20.0,
+):
+    """Build the 10-10 landmarks on the scalp surface of an MRIsegmentation run.
+
+    The ``y_`` deformation field of the segmentation maps the MNI152 fiducials
+    into the image; this estimate is written unsnapped to ``fiducials_estimate``.
+    The fiducials Nz, Iz, LPA and RPA come from the markup file ``fiducials``, or
+    from the estimate without it. They are snapped onto the scalp, then
+    :class:`LandmarksBuilder1010` builds the 10-10 system.
+
+    Warnings come for a scalp with handles (Euler number below 2), because markers
+    or other objects next to the head end up in the scalp and break the landmark
+    construction, for fiducials that are only the estimate, and for a fiducial far
+    from its estimate, which is what swapped fiducials look like.
+
+    Args:
+        scalp_surface: ``mask_scalp.obj`` (1-based voxel indices of ``reference``).
+        reference: NIfTI on the grid of the surface (e.g. ``mask_gray.nii``).
+        fiducials_mni152: Markup file of the fiducials in MNI152.
+        mni152_to_native: The ``y_`` deformation field of the segmentation.
+        fiducials_estimate: Output markup file of the estimate in the RAS of the
+            image.
+        landmarks: Output markup file of the landmarks in the RAS of the image.
+        fiducials_report: Output JSON with the source of the fiducials, per
+            fiducial the snap distance and the distance to its estimate, the
+            number of landmarks and the warnings.
+        fiducials: Markup file of the fiducials in the RAS of the image; None
+            builds the landmarks from the estimate.
+        max_snap_mm: A fiducial farther from the scalp raises an error, which is
+            what fiducials in another space look like.
+        max_estimate_distance_mm: Distance of a fiducial to its estimate above
+            which a warning comes.
+
+    Raises:
+        ValueError: If a fiducial is missing, or a fiducial is farther than
+            ``max_snap_mm`` from the scalp.
+    """
+    fiducials = _optional(fiducials)
+
+    affine = nib.load(reference).affine
+    scalp = cdc.TrimeshSurface(
+        _surface_ras(scalp_surface, affine), crs="ras", units=cedalion.units.mm
+    )
+
+    estimate = read_mrk_json(fiducials_mni152, crs="ras").pint.dequantify()
+    native = _sample_deformation(mni152_to_native, estimate.values).astype(float)
+    estimate = estimate.copy(data=native).pint.quantify()
+    save_mrk_json(str(fiducials_estimate), estimate, "ras")
+    if fiducials is None:
+        points, source = estimate, "estimate"
+    else:
+        points, source = read_mrk_json(fiducials, crs="ras"), "file"
+
+    labels = [str(label) for label in points.label.values]
+    missing = [f for f in FIDUCIALS if f not in labels
+               or f not in estimate.label.values]
+    if missing:
+        raise ValueError(f"the fiducials or their estimate lack {missing}.")
+
+    snapped = scalp.snap(points)
+    distance = np.linalg.norm(
+        snapped.pint.dequantify().values - points.pint.dequantify().values, axis=1
+    )
+    used = points.sel(label=list(FIDUCIALS)).pint.dequantify().values
+    estimated = estimate.sel(label=list(FIDUCIALS)).pint.dequantify().values
+    report = {
+        "source": source,
+        "coordinate_system": "ras",
+        "snap_distance_mm": {lb: float(d) for lb, d in zip(labels, distance)},
+        "estimate_distance_mm": {
+            lb: float(d)
+            for lb, d in zip(FIDUCIALS, np.linalg.norm(used - estimated, axis=1))
+        },
+    }
+    worst = int(np.argmax(distance))
+    if distance[worst] > max_snap_mm:
+        raise ValueError(
+            f"fiducial {labels[worst]} is {distance[worst]:.1f} mm from the scalp "
+            f"(max_snap_mm {max_snap_mm}); are the fiducials in the RAS of "
+            f"{reference}?"
+        )
+
+    messages = []
+    euler = scalp.mesh.euler_number
+    if euler < 2:
+        messages.append(
+            f"{scalp_surface}: the scalp surface has {(2 - euler) // 2} handle(s) "
+            f"(Euler number {euler}); check the image for markers, see `erase`."
+        )
+    if source == "estimate":
+        messages.append(
+            f"{landmarks}: the fiducials are the estimate from the MNI152 fiducials; "
+            "pick them on the scalp and give the file as fiducials in the sample sheet."
+        )
+    far = {lb: d for lb, d in report["estimate_distance_mm"].items()
+           if d > max_estimate_distance_mm}
+    if far:
+        messages.append(
+            f"{fiducials}: fiducials farther than {max_estimate_distance_mm} mm from "
+            "their estimate: "
+            + ", ".join(f"{lb} {d:.1f} mm" for lb, d in far.items())
+            + "; check the fiducials file for swapped or misplaced points."
+        )
+    for message in messages:
+        warnings.warn(message)
+
+    is_fiducial = np.isin(labels, FIDUCIALS)
+    points = xr.concat((points[~is_fiducial], snapped[is_fiducial]), dim="label")
+
+    built = LandmarksBuilder1010(scalp, points).build()
+    save_mrk_json(str(landmarks), built, "ras")
+    report["landmarks"] = int(built.sizes["label"])
+    report["warnings"] = messages
+    Path(fiducials_report).write_text(json.dumps(report, indent=1))
+
+
+def make_head_model(
+    masks: list[str],
+    scalp_surface: str,
+    brain_surface: str,
+    parcels: str,
+    landmarks: str,
+    manifest: str,
+    name: str,
+    mni_from: str,
+    ras_crs: str | None = None,
+    mni_deformation: str | None = None,
+    inflated_surface: str | None = None,
+):
+    """Write a head model folder from the outputs of an MRIsegmentation run.
+
+    The folder of ``manifest`` receives the masks, both surfaces, the brain vertex
+    table (parcel and MNI152 coordinates per vertex), the parcel colors, the
+    voxel-to-vertex mapping, the optional inflated cortex, and the manifest. Parcel
+    names and colors come from ``parcels.json``.
+
+    Args:
+        masks: The six tissue masks ``mask_{air,skin,bone,csf,gray,white}.nii``.
+        scalp_surface: ``mask_scalp.obj``.
+        brain_surface: ``mask_brain.obj``.
+        parcels: ``parcels.json``.
+        landmarks: Landmarks markup file, copied into the folder if elsewhere.
+        manifest: Output ``headmodel_manifest.json``; its folder is the head model.
+        name: Name of the head model.
+        mni_from: ``mni152`` (the image RAS is MNI152), ``mni305`` (the image RAS
+            is MNI305, mapped with :data:`cedalion.dot.utils.mni305_to_mni152`) or
+            ``deformation`` (the ``iy_`` deformation field of the segmentation
+            sampled at the vertices).
+        ras_crs: Name of the RAS coordinate system in the manifest; None keeps the
+            name cedalion derives from the NIfTI header.
+        mni_deformation: The ``iy_`` deformation field of the segmentation,
+            required for ``deformation``.
+        inflated_surface: Inflated cortex OBJ in the vertex order of the brain
+            surface, or None.
+
+    Raises:
+        ValueError: If a mask is missing, the masks are on different grids, a
+            vertex is not in exactly one parcel, or the inflated surface does not
+            match the brain surface.
+    """
+    folder = Path(manifest).parent
+    folder.mkdir(parents=True, exist_ok=True)
+    by_name = {Path(m).name: Path(m) for m in masks}
+    missing = sorted(set([*MASK_FILES.values(), AIR_MASK]) - set(by_name))
+    if missing:
+        raise ValueError(f"masks lack {missing}.")
+    reference = nib.load(by_name[MASK_FILES["gm"]])
+    affine = reference.affine
+    for fname in by_name.values():
+        image = nib.load(fname)
+        if image.shape != reference.shape or not np.allclose(image.affine, affine):
+            raise ValueError(f"{fname} is not on the grid of {MASK_FILES['gm']}.")
+        shutil.copyfile(fname, folder / fname.name)
+    shutil.copyfile(scalp_surface, folder / SCALP_SURFACE)
+    shutil.copyfile(brain_surface, folder / BRAIN_SURFACE)
+
+    brain_ras = _surface_ras(brain_surface, affine)
+    vertex_parcels = _vertex_parcels(parcels, len(brain_ras.vertices))
+
+    mni = _vertex_mni152(brain_ras.vertices, mni_from, _optional(mni_deformation))
+    pd.DataFrame({
+        "vertex": np.arange(len(vertex_parcels)),
+        "parcel": vertex_parcels,
+        "mni152_r": mni[:, 0],
+        "mni152_a": mni[:, 1],
+        "mni152_s": mni[:, 2],
+    }).to_csv(folder / VERTEX_COORDINATES, index=False, float_format="%.3f")
+    (folder / PARCEL_COLORS).write_text(json.dumps(_parcel_colors(parcels), indent=1))
+
+    brain_mask = (np.asarray(nib.load(by_name[MASK_FILES["gm"]]).dataobj) > 0) | (
+        np.asarray(nib.load(by_name[MASK_FILES["wm"]]).dataobj) > 0
+    )
+    mapping = _brain_voxel_to_vertex(brain_mask, affine, brain_ras, vertex_parcels)
+    with gzip.open(folder / VOXEL_TO_VERTEX, "wb") as fout:
+        scipy.io.mmwrite(fout, mapping)
+
+    if Path(landmarks).resolve() != (folder / LANDMARKS).resolve():
+        shutil.copyfile(landmarks, folder / LANDMARKS)
+
+    content = {
+        "format_version": 1,
+        "name": name,
+        "mask_files": MASK_FILES,
+        "brain_surface_obj": BRAIN_SURFACE,
+        "scalp_surface_obj": SCALP_SURFACE,
+        "surfaces_are_zero_based": False,
+        "landmarks_ras_file": LANDMARKS,
+        "brain_vertex_coordinates": VERTEX_COORDINATES,
+        "voxel_to_vertex_mapping": VOXEL_TO_VERTEX,
+        "parcel_colors": PARCEL_COLORS,
+    }
+    if ras_crs:
+        content["ras_crs"] = ras_crs
+    inflated_surface = _optional(inflated_surface)
+    if inflated_surface is not None:
+        inflated = _load_obj(inflated_surface)
+        if len(inflated.vertices) != len(brain_ras.vertices) or not np.array_equal(
+            inflated.faces, brain_ras.faces
+        ):
+            raise ValueError(
+                f"{inflated_surface} does not have the vertices and faces of "
+                f"{brain_surface}."
+            )
+        shutil.copyfile(inflated_surface, folder / INFLATED_SURFACE)
+        content["inflated_surface_obj"] = INFLATED_SURFACE
+    Path(manifest).write_text(json.dumps(content, indent=2))

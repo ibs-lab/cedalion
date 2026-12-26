@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 
@@ -6,7 +7,7 @@ import numpy as np
 import pytest
 
 import cedalion.dataclasses as cdc
-from cedalion.io.anatomy import read_segmentation_masks
+from cedalion.io.anatomy import read_parcellations, read_segmentation_masks
 
 
 def test_read_segmentation_masks_rejects_mismatching_affines():
@@ -59,3 +60,21 @@ def test_points_apply_transform_keeps_unit_attribute():
     del without_units.attrs["units"]
     transformed = without_units.points.apply_transform(np.eye(4))
     assert "units" not in transformed.attrs
+
+
+def test_read_parcellations_reads_both_label_forms(tmp_path):
+    """Labels "<name> L" become "<name>_LH"; labels "<name>_LH" stay as they are."""
+    fname = tmp_path / "parcels.json"
+    fname.write_text(json.dumps([
+        {"Vertices": [3, 0], "Color": [0, 0, 0], "Label": "ContA_Cingm_1 L",
+         "Region": "LU"},
+        {"Vertices": [1], "Color": [0, 0, 0], "Label": "ID_0 R", "Region": "RU"},
+        {"Vertices": [2, 4], "Color": [0, 0, 0], "Label": "ContA_Cingm_1_RH",
+         "Region": "RH"},
+    ]))
+    parcels = read_parcellations(fname)
+    assert parcels.Vertices.tolist() == [0, 1, 2, 3, 4]
+    assert parcels.Label.tolist() == [
+        "ContA_Cingm_1_LH", "ID_0_RH", "ContA_Cingm_1_RH", "ContA_Cingm_1_LH",
+        "ContA_Cingm_1_RH",
+    ]

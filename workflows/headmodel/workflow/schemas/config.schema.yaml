@@ -1,0 +1,144 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+description: Settings of the head model workflow (config/config.yaml).
+$defs:
+  switch:
+    description: >-
+      true or false; --config passes key=false as the string "false"
+    anyOf:
+      - type: boolean
+      - type: integer
+        enum: [0, 1]
+      - type: string
+        pattern: "^(?i:true|false|yes|no|1|0)$"
+  path_or_null:
+    type: [string, "null"]
+  backend:
+    description: rules file rules/<backend>.smk that writes the segmentation folder
+    enum: [spm, freesurfer]
+type: object
+properties:
+  samples:
+    type: string
+  input_dir:
+    type: string
+  results_dir:
+    type: string
+  backend:
+    $ref: "#/$defs/backend"
+  container:
+    type: object
+    properties:
+      engine:
+        enum: [docker, apptainer, none]
+      user:
+        description: host, root or "uid:gid"
+        type: [string, integer]
+      extra_args:
+        type: string
+    required: [engine]
+    additionalProperties: false
+  num_scalp_vertices:
+    type: integer
+    minimum: 1
+  cortex_vertices:
+    type: integer
+    minimum: 1
+  brain_surface:
+    enum: [pial, mid, white]
+  atlas:
+    description: the only atlas of both backends
+    enum: [Schaefer17_600]
+  spm:
+    description: settings of the spm backend
+    type: object
+    properties:
+      image:
+        type: string
+      apptainer_image:
+        type: string
+      tpm:
+        description: eTPM, TPM or a path to a 6-class map
+        type: string
+      atra_home:
+        $ref: "#/$defs/path_or_null"
+      volume_meshes:
+        $ref: "#/$defs/switch"
+      maxvoxelvolume:
+        type: number
+        exclusiveMinimum: 0
+    required: [image, apptainer_image, tpm, volume_meshes, maxvoxelvolume]
+    additionalProperties: false
+  freesurfer:
+    description: settings of the freesurfer backend
+    type: object
+    properties:
+      image:
+        description: FreeSurfer image, 8.2.0 or later
+        type: string
+      apptainer_image:
+        type: string
+      package_image:
+        description: image of MRIsegmentation-FreeSurfer
+        type: string
+      package_apptainer_image:
+        type: string
+      license:
+        description: FreeSurfer license file; required unless engine is none
+        $ref: "#/$defs/path_or_null"
+      subjects_dir:
+        description: FreeSurfer subject directories; null is <results_dir>/freesurfer/subjects
+        $ref: "#/$defs/path_or_null"
+      samseg_atlas:
+        description: charm-combined is samseg+cc+pons+verm+charm+wmcrowns, default is SAMSEG's own
+        enum: [charm-combined, default]
+      samseg_threads:
+        description: threads of SAMSEG; one gives a repeatable result
+        type: integer
+        minimum: 1
+      mni_registration:
+        description: y_ and iy_ from talairach.xfm (affine) or recon-all's SynthMorph warp
+        enum: [talairach, synthmorph]
+    required: [image, apptainer_image, package_image, package_apptainer_image,
+      samseg_atlas, samseg_threads, mni_registration]
+    additionalProperties: false
+  mni_from:
+    enum: [mni152, mni305, deformation]
+  ras_crs:
+    type: [string, "null"]
+  fiducials_mni152:
+    type: string
+  max_snap_mm:
+    type: number
+    exclusiveMinimum: 0
+  max_estimate_distance_mm:
+    type: number
+    exclusiveMinimum: 0
+  resources:
+    type: object
+    properties:
+      threads:
+        type: integer
+        minimum: 1
+      mem_mb:
+        type: integer
+        minimum: 1
+    required: [threads, mem_mb]
+    additionalProperties: false
+required:
+  - samples
+  - results_dir
+  - backend
+  - container
+  - num_scalp_vertices
+  - cortex_vertices
+  - brain_surface
+  - atlas
+  - spm
+  - freesurfer
+  - mni_from
+  - ras_crs
+  - fiducials_mni152
+  - max_snap_mm
+  - max_estimate_distance_mm
+  - resources
+additionalProperties: false

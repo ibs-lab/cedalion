@@ -1,0 +1,101 @@
+# Settings of the head model workflow (Snakefile), and the defaults of every key
+# that another config leaves out: --configfile, --config, or the config of a
+# workflow that imports this one as a module.
+#   snakemake --config results_dir=/data/headmodels input_dir=/data/raw
+# Relative paths in another config start in the working directory; the defaults
+# of samples and fiducials_mni152 here are files of workflows/headmodel.
+
+# Sample sheet (YAML, see samples.yaml) and where relative image paths start.
+samples: config/samples.yaml
+input_dir: .
+
+# Per sample: <results_dir>/<sample>/ holds the files of the backend,
+# <results_dir>/<sample>/segmentation/ the segmentation folder that the backend
+# writes, <results_dir>/<sample>/headmodel/ the head model folder.
+results_dir: results
+
+# Default of the per-sample key backend: the rules file rules/<backend>.smk that
+# writes the segmentation folder, spm or freesurfer.
+backend: spm
+
+# How the backends run their images.
+container:
+  # docker | apptainer | none (the programs of the backend on the PATH of the
+  # host)
+  engine: docker
+  # docker only: host (run as the calling user, so output files are yours;
+  # with rootless Podman or Docker that is root in the container), root, or
+  # "uid:gid"
+  user: host
+  # appended to docker run / apptainer exec
+  extra_args: ""
+
+# Vertex counts of the scalp surface and of the cortex surface (mask_brain.obj,
+# about half per hemisphere).
+num_scalp_vertices: 15000
+cortex_vertices: 25000
+
+# Cortex surface used as mask_brain.obj: pial, mid or white. pial matches the
+# FreeSurfer pial surface of cedalion's current default head models. The inflated
+# cortex always comes from the white surface.
+brain_surface: pial
+
+# Cortical atlas of parcels.json; both backends support only Schaefer17_600.
+atlas: Schaefer17_600
+
+# The spm backend (rules/spm.smk).
+spm:
+  image: ghcr.io/harmening/mrisegmentation:v1.3.0
+  apptainer_image: docker://ghcr.io/harmening/mrisegmentation:v1.3.0
+  # Tissue probability map of SPM's segmentation: eTPM (pipeline default), TPM
+  # (SPM12's own) or a path to a 6-class map. Per sample: key spm: tpm.
+  tpm: eTPM
+  # ATRA (per sample spm: atra) is in no image; give the folder of an ATRA
+  # installation.
+  atra_home: null
+  # Tetrahedral mesh with tissue labels, and its maximal tetrahedron volume.
+  volume_meshes: true
+  maxvoxelvolume: 2
+
+# The freesurfer backend (rules/freesurfer.smk). FreeSurfer programs run in the
+# FreeSurfer image, the Python steps of MRIsegmentation-FreeSurfer in the package
+# image.
+freesurfer:
+  image: freesurfer/freesurfer:8.2.0
+  apptainer_image: docker://freesurfer/freesurfer:8.2.0
+  package_image: ghcr.io/harmening/mrisegmentation-freesurfer:v0.2.0
+  package_apptainer_image: docker://ghcr.io/harmening/mrisegmentation-freesurfer:v0.2.0
+  # FreeSurfer license file, mounted read-only; required unless engine is none
+  # (then FS_LICENSE of the environment)
+  license: null
+  # FreeSurfer subject directories <subjects_dir>/<sample>; null:
+  # <results_dir>/freesurfer/subjects. A finished one is used as it is, an
+  # unfinished one is resumed.
+  subjects_dir: null
+  # SAMSEG atlas: charm-combined (samseg+cc+pons+verm+charm+wmcrowns) or default
+  # (SAMSEG's own)
+  samseg_atlas: charm-combined
+  # Threads of SAMSEG; with one thread its result is repeatable.
+  samseg_threads: 1
+  # y_ and iy_: talairach (talairach.xfm, affine) or synthmorph (recon-all's
+  # SynthMorph warp to MNI152 2009c)
+  mni_registration: talairach
+
+# Defaults of the per-sample keys mni_from and ras_crs (see samples.yaml);
+# ras_crs null keeps the name cedalion derives from the NIfTI header.
+mni_from: deformation
+ras_crs: null
+
+# MNI152 fiducials, mapped into every image with the y_ deformation field of the
+# segmentation as the estimate
+# (<results_dir>/<sample>/fiducials_estimate.mrk.json); samples with fiducials:
+# estimate build their landmarks from it.
+fiducials_mni152: resources/fiducials/icbm152.mrk.json
+# A fiducial farther than this from the scalp stops the landmarks rule.
+max_snap_mm: 20
+# landmarks warns when a fiducial lies farther than this from its estimate.
+max_estimate_distance_mm: 20
+
+resources:
+  threads: 1
+  mem_mb: 16000

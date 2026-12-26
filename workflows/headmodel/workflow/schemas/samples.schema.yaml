@@ -1,0 +1,85 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+description: >-
+  Sample sheet of the head model workflow (config/samples.yaml). Keys other than
+  samples may hold YAML anchors, such as shared erase boxes.
+$defs:
+  interval:
+    type: array
+    items:
+      type: number
+    minItems: 2
+    maxItems: 2
+  box:
+    description: box in world mm, bounds included
+    type: object
+    properties:
+      x:
+        $ref: "#/$defs/interval"
+      y:
+        $ref: "#/$defs/interval"
+      z:
+        $ref: "#/$defs/interval"
+    required: [x, y, z]
+    additionalProperties: false
+  sample:
+    type: object
+    properties:
+      t1:
+        type: string
+        minLength: 1
+      t1_sha256:
+        description: 64 hex digits; checked in common.smk
+      t2:
+        type: string
+        minLength: 1
+      t2_sha256:
+        description: 64 hex digits; checked in common.smk
+      prepare:
+        type: [object, "null"]
+        properties:
+          resample_mm:
+            type: number
+            exclusiveMinimum: 0
+          erase:
+            type: array
+            items:
+              $ref: "#/$defs/box"
+            minItems: 1
+        additionalProperties: false
+      backend:
+        description: rules file rules/<backend>.smk; default config backend
+        enum: [spm, freesurfer]
+      spm:
+        description: options of the spm backend
+        type: [object, "null"]
+        properties:
+          background_removal:
+            type: boolean
+          atra:
+            type: boolean
+          tpm:
+            type: string
+        additionalProperties: false
+      mni_from:
+        enum: [mni152, mni305, deformation]
+      ras_crs:
+        type: [string, "null"]
+      fiducials:
+        description: >-
+          markup file with Nz, Iz, LPA and RPA in the RAS of the image, or
+          estimate (the MNI152 fiducials mapped through the y_ deformation
+          field of the segmentation)
+        type: string
+        minLength: 1
+    required: [t1, fiducials]
+    additionalProperties: false
+type: object
+properties:
+  samples:
+    type: object
+    propertyNames:
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+    additionalProperties:
+      $ref: "#/$defs/sample"
+    minProperties: 1
+required: [samples]
