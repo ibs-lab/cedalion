@@ -360,8 +360,8 @@ def save_anonymized_scan(
             sidecar).
 
     Returns:
-        List of absolute paths written (``.obj`` plus ``.mtl`` + ``.jpg``
-        when a texture was written; just the mesh file otherwise).
+        Sorted list of the written paths: ``out_path`` as given, plus the
+        absolute paths of the ``.mtl`` and ``.jpg`` when a texture was written.
 
     Raises:
         ValueError: If the extension is unsupported by ``trimesh.export``.

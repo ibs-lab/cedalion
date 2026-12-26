@@ -45,7 +45,7 @@ def anonymize_scan(
     min_remaining_frac: float = 0.20,
     return_frame: Literal["digitized", "ctf"] = "digitized",
 ) -> tuple[cdc.TrimeshSurface, cdt.LabeledPoints]:
-    """Run the full face-anonymization pipeline on a raw Einstar scan.
+    """Run the full face-anonymization pipeline on a raw photogrammetry scan.
 
     The landmarks must lie on the scan: each of them must be within
     ``MAX_LANDMARK_DISTANCE_MM`` of a vertex of the surface.
@@ -61,9 +61,9 @@ def anonymize_scan(
        each landmark and a midline nasion strip up to the cap.
     5. ``delete_masked_vertices``: drop triangles touching any masked
        vertex, keeping UVs in sync.
-    6. (default) ``revert_to_einstar_frame``: return to ``crs="digitized"``
-       so the output matches ``read_einstar_obj``'s convention and can be
-       fed to ``save_anonymized_scan`` and downstream co-registration.
+    6. (default) ``revert_to_einstar_frame``: map back into the CRS of
+       ``surface``, so the output overlays the input scan and can be fed to
+       ``save_anonymized_scan`` and downstream co-registration.
 
     Args:
         surface: TrimeshSurface with a defined CRS (typically ``"digitized"``
@@ -84,8 +84,9 @@ def anonymize_scan(
             masking, otherwise a ``RuntimeError`` is raised. Catches
             pathological inputs that would silently produce a near-empty
             mesh. Set to ``0`` to disable the post-condition.
-        return_frame: ``"digitized"`` (default) reverts back to the raw
-            Einstar frame; ``"ctf"`` keeps the CTF coordinate system.
+        return_frame: ``"digitized"`` (default) maps the result back into the
+            CRS of ``surface``, whatever its name and scanner; ``"ctf"`` keeps
+            the CTF coordinate system.
 
     Returns:
         Tuple of (anonymized_surface, anonymized_landmarks). CRS is
@@ -94,13 +95,21 @@ def anonymize_scan(
 
     Raises:
         ValueError: If a required landmark is missing or lies more than
-            ``MAX_LANDMARK_DISTANCE_MM`` from the nearest vertex of the surface.
+            ``MAX_LANDMARK_DISTANCE_MM`` from the nearest vertex of the surface,
+            if the landmarks are mirrored (Nz and Iz are swapped, LPA and RPA
+            are swapped, or the scan is mirrored; see ``align_to_ctf``), or if
+            ``return_frame`` is neither ``"digitized"`` nor ``"ctf"``.
         CRSMismatchError: If surface and landmarks are in different CRSs.
         NotImplementedError: If the surface is not in mm, because the radii and
             the cap-detection parameters are mm values.
-        RuntimeError: If fewer than ``min_remaining_frac`` of the vertices
+        RuntimeError: If the mask selects no vertex, so nothing would be
+            deleted, or if fewer than ``min_remaining_frac`` of the vertices
             survive the masking.
     """
+    if return_frame not in ("digitized", "ctf"):
+        raise ValueError(
+            f'return_frame must be "digitized" or "ctf", got {return_frame!r}.'
+        )
     landmarks = normalize_landmarks_labels(landmarks)
     labels = list(landmarks["label"].values)
     missing = set(_REQUIRED_LABELS) - set(labels)
@@ -150,6 +159,13 @@ def anonymize_scan(
         ear_delete_radius=ear_delete_radius_mm,
         landmark_keep_radius=landmark_keep_radius_mm,
     )
+    if not mask.any():
+        raise RuntimeError(
+            "The anonymization mask selects no vertex, so nothing would be "
+            "deleted and the face would stay in the scan. Likely cause: the "
+            "radii are in mm but the coordinates of the scan aren't, e.g. a scan "
+            "in m read with the mm default."
+        )
 
     surface_anon = delete_masked_vertices(surface_h, mask)
 

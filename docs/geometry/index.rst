@@ -33,7 +33,11 @@ can re-run or inspect a single stage without reimplementing the chain.
 2. :func:`align_to_ctf` maps the mesh and landmarks into the CTF coordinate
    system (+X anterior, +Y left, +Z up, origin at the LPA-RPA midpoint).
    Degenerate landmarks (LPA equal to RPA, or Nz on the LPA-RPA line) raise a
-   ``ValueError`` instead of producing a silent NaN transform.
+   ``ValueError`` instead of producing a silent NaN transform. Mirrored
+   landmarks raise a ``ValueError`` too, which happens when Nz and Iz are
+   swapped, LPA and RPA are swapped, or the scan is mirrored. With Nz and Iz
+   swapped the mask would cut the back of the head and keep the face, and with
+   LPA and RPA swapped the co-registration would mirror the head.
 3. :func:`detect_cap_boundary` finds the Z height where the EEG cap front edge
    sits so the mask can be clamped below it, with a failsafe for flush caps.
    Tune it through :class:`CapDetectionParams`.
@@ -46,7 +50,10 @@ can re-run or inspect a single stage without reimplementing the chain.
 
 A post-condition guards against pathological inputs: if masking removes more
 than a configurable fraction of the mesh, :func:`anonymize_scan` raises a
-``RuntimeError`` rather than handing back a near-empty surface.
+``RuntimeError`` rather than handing back a near-empty surface. It raises a
+``RuntimeError`` too when the mask selects no vertex, so that a scan doesn't come
+back unchanged. This happens when the coordinates of the scan aren't in mm, e.g. a
+scan in m read with the mm default.
 
 Input and output stay in the scanner coordinate system that
 :func:`cedalion.io.read_einstar_obj` produces (``crs="digitized"``); the CTF
@@ -62,18 +69,26 @@ A minimal run:
 
 .. code-block:: python
 
+   import cedalion
    import cedalion.io
    from cedalion.geometry.photogrammetry.anonymization import (
        anonymize_scan,
        save_anonymized_scan,
    )
 
-   surface = cedalion.io.read_einstar_obj("scan.obj")
+   # Units of the coordinates in the file: Einstar writes mm, Scaniverse m.
+   # The anonymization works in mm, so the scan is scaled to mm.
+   scan_units = cedalion.units.mm
+   surface = cedalion.io.read_einstar_obj("scan.obj", units=scan_units)
+   surface.mesh.apply_scale((1 * scan_units).to(cedalion.units.mm).magnitude)
+   surface.units = cedalion.units.mm
+
+   # landmarks in mm, in the frame of the scan scaled to mm
    landmarks = cedalion.io.load_tsv("landmarks.tsv", crs="digitized", units="mm")
    surface_anon, landmarks_anon = anonymize_scan(surface, landmarks)
 
-   # For a textured .obj this writes scan_anon.obj + .mtl + a sanitized .jpg
-   # whose face-region pixels are blacked out.
+   # For a textured .obj this writes scan_anon.obj (in mm) + .mtl + a sanitized
+   # .jpg whose face-region pixels are blacked out.
    save_anonymized_scan(surface_anon, "scan_anon.obj")
 
 Examples
