@@ -167,9 +167,10 @@ def test_freesurfer_commands_start_in_the_job_tmpdir(tmp_path):
     )
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    shells = [shell for rule, _, shell in jobs(output) if rule in FREESURFER_RULES]
-    assert len(shells) == len(FREESURFER_RULES)
-    assert all("bash -c 'cd \"$TMPDIR\"; " in shell for shell in shells)
+    found = [(rule, shell) for rule, _, shell in jobs(output)
+             if rule in FREESURFER_RULES and shell]
+    assert {rule for rule, _ in found} == FREESURFER_RULES
+    assert all("bash -c 'cd \"$TMPDIR\"; " in shell for _, shell in found)
 
 
 def test_mixed_sheet_takes_each_sample_to_its_backend(tmp_path):
@@ -357,7 +358,8 @@ def test_headmodel_rules_read_only_the_segmentation_folder(tmp_path):
     """Rules landmarks and headmodel read the segmentation folder and fiducials.
 
     headmodel reads the landmarks that landmarks wrote, too. One sample has a
-    fiducials file and the deformation field, the other the estimate and mni152.
+    fiducials file and the deformation field, one the estimate and mni152, one the
+    freesurfer backend.
     """
     nib.save(nib.Nifti1Image(np.zeros((4, 4, 4), np.float32), np.eye(4)),
              tmp_path / "t1.nii")
@@ -367,11 +369,15 @@ def test_headmodel_rules_read_only_the_segmentation_folder(tmp_path):
         f"  sub-01:\n    t1: t1.nii\n    fiducials: {fiducials.as_posix()}\n"
         "  sub-02:\n    t1: t1.nii\n    mni_from: mni152\n"
         "    fiducials: estimate\n"
+        "  sub-03:\n    t1: t1.nii\n    backend: freesurfer\n"
+        "    fiducials: estimate\n"
     )
+    (tmp_path / "license.txt").write_text("license\n")
     result = subprocess.run(
         ["snakemake", "-s", str(SNAKEFILE), "-n", "--config",
          f"samples={tmp_path / 'samples.yaml'}", f"input_dir={tmp_path}",
-         f"results_dir={tmp_path / 'results'}"],
+         f"results_dir={tmp_path / 'results'}",
+         f"freesurfer={{license: {tmp_path / 'license.txt'}}}"],
         cwd=tmp_path, capture_output=True, text=True,
     )
     output = result.stdout + result.stderr
@@ -390,7 +396,7 @@ def test_headmodel_rules_read_only_the_segmentation_folder(tmp_path):
             outside = [p for p in paths if p not in allowed_files
                        and not any(p.startswith(d) for d in allowed_dirs)]
             assert not outside, (rule, outside)
-    assert jobs == 4
+    assert jobs == 6
 
 
 def test_shipped_sheet_from_another_folder(tmp_path):
