@@ -423,8 +423,10 @@ def freesurfer_shell(image, command):
     image is freesurfer (FreeSurfer programs) or package (the Python steps of
     MRIsegmentation-FreeSurfer). The subjects folder is mounted at its path and
     SUBJECTS_DIR set; the FreeSurfer image also gets the license, read-only, as
-    FS_LICENSE. The log is written on the host. With engine none, FreeSurfer and
-    the package come from the local environment.
+    FS_LICENSE. The command starts in the TMPDIR of the job, because recon-all
+    needs a starting folder that its user can enter. The log is written on the
+    host. With engine none, FreeSurfer and the package come from the local
+    environment.
     """
     if image == "freesurfer":
         images = FS_CONFIG["image"], FS_CONFIG["apptainer_image"]
@@ -437,11 +439,12 @@ def freesurfer_shell(image, command):
     if image == "freesurfer" and FS_LICENSE:
         binds.append((FS_LICENSE, FS_LICENSE, "ro"))
         env.append(("FS_LICENSE", shlex.quote(FS_LICENSE)))
+    command = shlex.quote('cd "$TMPDIR"; ' + command)
     return (
         f"mkdir -p {shlex.quote(FS_SUBJECTS_DIR)}; "
         'tmp=$(mktemp -d "${{TMPDIR:-/tmp}}/freesurfer.XXXXXX"); '
         "trap 'rm -rf \"$tmp\"' EXIT; "
-        f"{runner(*images, binds, env)} bash -c {shlex.quote(command)} > {{log}} 2>&1"
+        f"{runner(*images, binds, env)} bash -c {command} > {{log}} 2>&1"
     )
 
 

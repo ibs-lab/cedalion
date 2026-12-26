@@ -158,6 +158,20 @@ def test_freesurfer_sample_runs_only_freesurfer_rules(tmp_path):
                                         "headmodel", "all"}
 
 
+def test_freesurfer_commands_start_in_the_job_tmpdir(tmp_path):
+    """Every fs_ command changes to TMPDIR first, a folder its user can enter."""
+    result = sheet_dry_run(
+        tmp_path,
+        "  sub-01:\n    t1: t1.nii\n    backend: freesurfer\n    fiducials: estimate\n",
+        f"freesurfer={{license: {tmp_path / 'license.txt'}}}",
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    shells = [shell for rule, _, shell in jobs(output) if rule in FREESURFER_RULES]
+    assert len(shells) == len(FREESURFER_RULES)
+    assert all("bash -c 'cd \"$TMPDIR\"; " in shell for shell in shells)
+
+
 def test_mixed_sheet_takes_each_sample_to_its_backend(tmp_path):
     """With one sample per backend, every backend job is one of its sample's backend."""
     result = sheet_dry_run(
