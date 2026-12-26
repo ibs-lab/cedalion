@@ -1,7 +1,10 @@
 """Dry runs of the head model workflow through Snakemake."""
 
+import hashlib
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import nibabel as nib
@@ -214,6 +217,116 @@ def test_t2_goes_to_recon_all_with_t2pial(tmp_path):
     assert "-T2" not in shells["sub-t1"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a shell line with bash")
+def test_recon_all_stops_on_a_subject_of_another_image(tmp_path):
+    """The printed fs_recon_all line, run with a stub recon-all, checks the record.
+
+    Without a SHA256 program the job stops. A new subject gets the SHA256 of the
+    prepared T1 and T2; a changed T1 stops the job; a subject without the record is
+    used with a note in the log.
+    """
+    result = sheet_dry_run(
+        tmp_path,
+        "  sub-01:\n    t1: t1.nii\n    t2: t1.nii\n    backend: freesurfer\n"
+        "    fiducials: estimate\n",
+        "container={engine: none}",
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    shell = next(shell for rule, _, shell in jobs(output) if rule == "fs_recon_all")
+    results = tmp_path / "results"
+    subject = results / "freesurfer" / "subjects" / "sub-01"
+    t1 = results / "sub-01" / "sub-01.nii"
+    log = results / "logs" / "sub-01" / "fs_recon_all.log"
+    (results / "sub-01" / "freesurfer").mkdir(parents=True)
+    log.parent.mkdir(parents=True)
+    t1.write_bytes(b"first image")
+    (results / "sub-01" / "T2_sub-01.nii").write_bytes(b"t2 image")
+    stub = tmp_path / "bin" / "recon-all"
+    stub.parent.mkdir()
+    # a new subject: recon-all makes its folders first, then finishes
+    stub.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path / "calls"}\n'
+                    f'case " $* " in *" -i "*) mkdir -p {subject}/scripts;; esac\n'
+                    f"touch {subject}/scripts/recon-all.done\n")
+    stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"}
+
+    def run(env=env):
+        return subprocess.run(["bash", "-c", "set -euo pipefail; " + shell], env=env,
+                              capture_output=True, text=True)
+
+    no_sha256 = tmp_path / "no_sha256"
+    no_sha256.mkdir()
+    for name in ("sha256sum", "shasum"):
+        (no_sha256 / name).write_text("#!/bin/sh\nexit 1\n")
+        (no_sha256 / name).chmod(0o755)
+    without = run({**env, "PATH": f"{no_sha256}{os.pathsep}{env['PATH']}"})
+    assert without.returncode != 0
+    assert "no SHA256 of the input images" in without.stderr
+    assert not (tmp_path / "calls").exists()
+
+    first = run()
+    assert first.returncode == 0, first.stderr + log.read_text()
+    record = subject / "scripts" / "headmodel_input_sha256.txt"
+    digests = [hashlib.sha256(data).hexdigest()
+               for data in (b"first image", b"t2 image")]
+    assert record.read_text() == f"t1 {digests[0]} t2 {digests[1]}\n"
+    assert " -i " in (tmp_path / "calls").read_text()
+
+    t1.write_bytes(b"second image")
+    second = run()
+    assert second.returncode != 0
+    assert f"{subject.as_posix()} was made from other input images" in second.stderr
+
+    record.unlink()
+    third = run()
+    assert third.returncode == 0, third.stderr
+    assert "its input images are not checked" in log.read_text()
+    assert len((tmp_path / "calls").read_text().splitlines()) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a shell line with bash")
+def test_surf2surf_links_a_missing_fsaverage(tmp_path):
+    """The printed fs_surf2surf line links FreeSurfer's fsaverage when it is missing.
+
+    An fsaverage without the sphere.reg of the hemisphere stops the job.
+    """
+    result = sheet_dry_run(
+        tmp_path,
+        "  sub-01:\n    t1: t1.nii\n    backend: freesurfer\n    fiducials: estimate\n",
+        "container={engine: none}",
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    shell = next(shell for rule, _, shell in jobs(output)
+                 if rule == "fs_surf2surf" and "--hemi lh" in shell)
+    home = tmp_path / "freesurfer"
+    (home / "subjects" / "fsaverage" / "surf").mkdir(parents=True)
+    (home / "subjects" / "fsaverage" / "surf" / "lh.sphere.reg").write_text("sphere\n")
+    stub = tmp_path / "bin" / "mri_surf2surf"
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/sh\n")
+    stub.chmod(0o755)
+    (tmp_path / "results" / "logs" / "sub-01").mkdir(parents=True)
+    env = {**os.environ, "FREESURFER_HOME": str(home),
+           "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"}
+
+    def run():
+        return subprocess.run(["bash", "-c", "set -euo pipefail; " + shell], env=env,
+                              capture_output=True, text=True)
+
+    fsaverage = tmp_path / "results" / "freesurfer" / "subjects" / "fsaverage"
+    first = run()
+    assert first.returncode == 0, first.stderr
+    assert os.readlink(fsaverage) == f"{home}/subjects/fsaverage"
+
+    fsaverage.unlink()
+    (fsaverage / "surf").mkdir(parents=True)
+    log = tmp_path / "results" / "logs" / "sub-01" / "fs_surf2surf_lh.log"
+    assert run().returncode != 0
+    assert f"{fsaverage.as_posix()}/surf/lh.sphere.reg is missing" in log.read_text()
+
+
 @pytest.mark.parametrize("engine, fails", [("docker", True), ("apptainer", True),
                                            ("none", False)])
 def test_freesurfer_needs_a_license_in_a_container(tmp_path, engine, fails):
@@ -227,6 +340,48 @@ def test_freesurfer_needs_a_license_in_a_container(tmp_path, engine, fails):
     assert (result.returncode != 0) == fails, output
     message = "sub-01: backend freesurfer needs config freesurfer: license"
     assert (message in output) == fails
+
+
+@pytest.mark.parametrize("license_path", ["no_such_license.txt", ""],
+                         ids=["missing file", "directory"])
+@pytest.mark.parametrize("backend, fails", [("freesurfer", True), ("spm", False)])
+def test_freesurfer_license_must_be_a_file(tmp_path, license_path, backend, fails):
+    """A license path that is no file stops a run with a freesurfer sample."""
+    path = (tmp_path / license_path).as_posix()
+    result = sheet_dry_run(
+        tmp_path,
+        f"  sub-01:\n    t1: t1.nii\n    backend: {backend}\n    fiducials: estimate\n",
+        f"freesurfer={{license: {path}}}",
+    )
+    output = result.stdout + result.stderr
+    assert (result.returncode != 0) == fails, output
+    assert (f"config freesurfer: license is no file: {path}" in output) == fails
+
+
+@pytest.mark.parametrize("key", ["results_dir", "subjects_dir", "license"])
+@pytest.mark.parametrize("backend, fails", [("freesurfer", True), ("spm", False)])
+def test_freesurfer_paths_with_whitespace_are_rejected(tmp_path, key, backend, fails):
+    """With a freesurfer sample, the three paths of its commands have no whitespace."""
+    folder = tmp_path / "a folder"
+    folder.mkdir()
+    (folder / "license.txt").write_text("license\n")
+    paths = {"results_dir": tmp_path / "results",
+             "subjects_dir": tmp_path / "subjects",
+             "license": tmp_path / "license.txt"}
+    paths[key] = folder / ("license.txt" if key == "license" else key)
+    result = sheet_dry_run(
+        tmp_path,
+        f"  sub-01:\n    t1: t1.nii\n    backend: {backend}\n    fiducials: estimate\n",
+        f"freesurfer={{license: '{paths['license']}', "
+        f"subjects_dir: '{paths['subjects_dir']}'}}",
+        f"results_dir={paths['results_dir']}",
+    )
+    output = result.stdout + result.stderr
+    assert (result.returncode != 0) == fails, output
+    name = key if key == "results_dir" else f"freesurfer: {key}"
+    message = (f"config {name}: the freesurfer backend needs a path without "
+               f"whitespace, got {paths[key].as_posix()!r}")
+    assert (message in output) == fails, output
 
 
 def test_test_config_dry_run_resolves(tmp_path):

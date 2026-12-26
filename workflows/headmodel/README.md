@@ -199,8 +199,11 @@ under the config key `freesurfer`:
 - `subjects_dir`: the FreeSurfer subject directories `<subjects_dir>/<sample>`
   (default `<results_dir>/freesurfer/subjects`). A subject directory with
   `scripts/recon-all.done` is used as it is, one without it is resumed, and a
-  missing one is made by `recon-all` from the prepared T1. No other rule writes into
-  it. To reuse a finished subject directory, copy it there under the sample's name;
+  missing one is made by `recon-all` from the prepared T1. `fs_recon_all` records the
+  SHA256 of the T1 (and T2) of a new subject in its `scripts/headmodel_input_sha256.txt`
+  and stops when a subject directory's record differs from the prepared images. No
+  other rule writes into it. To reuse a finished subject directory, copy it there
+  under the sample's name;
 - `samseg_atlas`: `charm-combined` (default) or `default`, SAMSEG's own;
   `samseg_threads`: threads of SAMSEG, 1 (default) gives the same result on every
   run;
@@ -274,8 +277,9 @@ The schemas in `workflow/schemas/` check the config and the sample sheet when
 the workflow starts. `common.smk` checks what a schema can't: the SHA256 digests
 (an unquoted digest of digits is read as a number by YAML), that a sample with the
 key `spm` has backend `spm`, that `spm: atra` has config `spm: atra_home`, and that
-samples with backend `freesurfer` have config `freesurfer: license` unless the engine
-is `none`.
+samples with backend `freesurfer` have config `freesurfer: license`, an existing file,
+unless the engine is `none`, and `results_dir`, `freesurfer: subjects_dir` and
+`freesurfer: license` without whitespace.
 
 ## Tests
 

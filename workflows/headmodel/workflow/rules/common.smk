@@ -383,6 +383,17 @@ if FREESURFER_SAMPLES and FS_LICENSE is None and config["container"]["engine"] !
         "freesurfer: license, the FreeSurfer license file (unless container engine "
         "is none)"
     )
+if (FREESURFER_SAMPLES and FS_LICENSE is not None
+        and config["container"]["engine"] != "none" and not os.path.isfile(FS_LICENSE)):
+    raise ValueError(f"config freesurfer: license is no file: {FS_LICENSE}")
+for key, path in [("results_dir", RESULTS_DIR),
+                  ("freesurfer: subjects_dir", FS_SUBJECTS_DIR),
+                  ("freesurfer: license", FS_LICENSE)]:
+    if FREESURFER_SAMPLES and path is not None and re.search(r"\s", path):
+        raise ValueError(
+            f"config {key}: the freesurfer backend needs a path without whitespace, "
+            f"got {path!r}"
+        )
 FS_ATLAS = config["atlas"]
 # annotation files of each atlas on fsaverage, <hemisphere>.<name>
 FS_ATLAS_FILE_NAMES = {"Schaefer17_600": "Schaefer2018_600Parcels_17Networks_order.annot"}
@@ -400,6 +411,8 @@ FS_COLOR_TABLE = f"{FS_SHARED_DIR}/FreeSurferColorLUT.txt"
 FS_ATLAS_FILES = [f"{FS_SHARED_DIR}/atlas/{h}.{FS_ATLAS_FILE_NAMES[FS_ATLAS]}"
                   for h in FS_HEMISPHERES]
 FS_RECON_ALL_DONE = f"{FS_WORK_DIR}/recon_all.done"
+# SHA256 of the images a subject directory was made from, written by fs_recon_all
+FS_INPUT_RECORD = "scripts/headmodel_input_sha256.txt"
 FS_SUBJECT_ANNOT = f"{FS_WORK_DIR}/{{hemisphere}}.{FS_ATLAS}.annot"
 FS_ASEG_RIBBON_CORTEX = f"{FS_WORK_DIR}/aseg_ribbon_cortex.mgz"
 FS_SURF2VOLSEG = f"{FS_WORK_DIR}/{FS_ATLAS}+aseg_surf2volseg.mgz"
@@ -454,6 +467,18 @@ def freesurfer_output_folder(wildcards, output):
 
 def freesurfer_subject_dir(wildcards):
     return FS_SUBJECT.format(sample=wildcards.sample)
+
+
+def freesurfer_input_record(wildcards, input):
+    """Shell expression of the line "t1 <SHA256> [t2 <SHA256>]" of the input images.
+
+    macOS has shasum but no sha256sum.
+    """
+    digest = "$( (sha256sum {0} 2>/dev/null || shasum -a 256 {0}) | cut -c 1-64)"
+    record = "t1 " + digest.format(input.t1)
+    if input.t2:
+        record += " t2 " + digest.format(input.t2[0])
+    return record
 
 
 def freesurfer_samseg_atlas_argument():

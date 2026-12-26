@@ -36,8 +36,12 @@ rule fs_version_check:
 rule fs_recon_all:
     """FreeSurfer image: recon-all on the prepared T1 (with a T2: -T2 -T2pial).
 
-    A finished subject directory (scripts/recon-all.done) is used as it is; one
-    without that file is resumed; none is created from the T1.
+    Without a subject directory, recon-all starts from the T1 and the SHA256 of the
+    T1 (and T2) go to scripts/headmodel_input_sha256.txt in the new directory. A
+    subject directory whose record differs from the prepared images stops the job.
+    Otherwise a finished one (scripts/recon-all.done) is used as it is and an
+    unfinished one is resumed, also one without a record (e.g. copied there), whose
+    input the log says is unchecked.
     """
     input:
         t1=f"{SAMPLE_DIR}/{{sample}}.nii",
@@ -51,6 +55,7 @@ rule fs_recon_all:
         f"{LOG_DIR}/fs_recon_all.log",
     params:
         subject=freesurfer_subject_dir,
+        record=freesurfer_input_record,
         new_t2=lambda wc, input: f" -T2 {input.t2[0]} -T2pial" if input.t2 else "",
         resume_t2=lambda wc, input: " -T2pial" if input.t2 else "",
     wildcard_constraints:
@@ -62,15 +67,27 @@ rule fs_recon_all:
         freesurfer_shell(
             "freesurfer",
             "set -e; "
-            "if [ -e {params.subject}/scripts/recon-all.done ]; then "
-            "echo recon-all finished before: {params.subject} is used as it is; "
-            "elif [ -e {params.subject} ]; then "
+            f"s={{params.subject}}; r=$s/{FS_INPUT_RECORD}; "
+            "record=\"{params.record}\"; "
+            "if ! echo \"$record\" | grep -Eq \"^t1 [0-9a-f]{{64}}( t2 [0-9a-f]{{64}})?$\"; then "
+            "echo no SHA256 of the input images: the job needs sha256sum or shasum; "
+            "exit 1; fi; "
+            "if [ -e $s ] && [ ! -e $r ]; then "
+            f"echo \"$s has no {FS_INPUT_RECORD}: its input images are not checked\"; "
+            "elif [ -e $s ] && [ \"$(cat $r)\" != \"$record\" ]; then "
+            "echo \"$s was made from other input images: delete it or set another"
+            " freesurfer: subjects_dir\"; exit 1; fi; "
+            "if [ -e $s/scripts/recon-all.done ]; then "
+            "echo recon-all finished before: $s is used as it is; "
+            "elif [ -e $s ]; then "
             f"recon-all -sd {FS_SUBJECTS_DIR} -s {{wildcards.sample}} -all{{params.resume_t2}}"
             " -parallel -openmp {threads}; "
             f"else recon-all -sd {FS_SUBJECTS_DIR} -s {{wildcards.sample}} -i {{input.t1}}"
-            "{params.new_t2} -all -parallel -openmp {threads}; fi; "
+            "{params.new_t2} -all -parallel -openmp {threads} || failed=1; "
+            "if [ -d $s/scripts ]; then echo \"$record\" > $r; fi; "
+            "[ -z \"$failed\" ]; fi; "
             "date > {output}",
-        )
+        ) + " || (tail -n 1 {log} >&2; exit 1)"
 
 
 rule fs_samseg:
@@ -133,7 +150,9 @@ rule fs_atlas:
 rule fs_surf2surf:
     """FreeSurfer image: the atlas annotation mapped from fsaverage onto the subject
     (each subject vertex takes the label of the nearest fsaverage vertex on the
-    registered spheres), written outside the subject directory."""
+    registered spheres), written outside the subject directory. A subjects folder
+    without fsaverage gets a link to $FREESURFER_HOME/subjects/fsaverage, as
+    recon-all -all makes it."""
     input:
         recon=FS_RECON_ALL_DONE,
         annot=f"{FS_SHARED_DIR}/atlas/{{hemisphere}}.{FS_ATLAS_FILE_NAMES[FS_ATLAS]}",
@@ -148,9 +167,10 @@ rule fs_surf2surf:
     shell:
         freesurfer_shell(
             "freesurfer",
-            f"if [ ! -e {FS_SUBJECTS_DIR}/fsaverage/surf/{{wildcards.hemisphere}}.sphere.reg ];"
-            f" then echo fsaverage is missing in {FS_SUBJECTS_DIR}: recon-all -all links it"
-            " there; exit 1; fi; "
+            f"f={FS_SUBJECTS_DIR}/fsaverage; "
+            "[ -e $f ] || [ -L $f ] || ln -sn $FREESURFER_HOME/subjects/fsaverage $f; "
+            "if [ ! -e $f/surf/{wildcards.hemisphere}.sphere.reg ]; then"
+            " echo $f/surf/{wildcards.hemisphere}.sphere.reg is missing; exit 1; fi; "
             f"mri_surf2surf --sd {FS_SUBJECTS_DIR} --srcsubject fsaverage"
             " --trgsubject {wildcards.sample} --hemi {wildcards.hemisphere}"
             " --sval-annot {input.annot} --tval {output}",
