@@ -3,11 +3,12 @@
 A Snakemake workflow that turns a T1 (and an optional T2) into a head model folder
 for `cedalion.dot.TwoSurfaceHeadModel.from_manifest`. A segmentation backend, chosen
 per sample, writes the [segmentation folder](#the-segmentation-folder); the cedalion
-rules read only that folder. The one backend so far, `spm`, runs the MATLAB steps in
-the license-free image of
-[MRIsegmentation](https://github.com/harmening/MRIsegmentation)
-(`ghcr.io/harmening/mrisegmentation:v1.3.0`), one `mriseg "<statement>"` call per
-rule.
+rules read only that folder. Two backends exist:
+
+| Backend | Runs | Needs on the host |
+|---|---|---|
+| `spm` (default) | the MATLAB steps of [MRIsegmentation](https://github.com/harmening/MRIsegmentation) in its license-free image `ghcr.io/harmening/mrisegmentation:v1.3.0`, one `mriseg "<statement>"` call per rule | Docker (or Apptainer) with 16 GB of memory |
+| `freesurfer` | `recon-all` and SAMSEG in `freesurfer/freesurfer:8.2.0`, the steps of MRIsegmentation-FreeSurfer in `ghcr.io/harmening/mrisegmentation-freesurfer:v0.2.0` | Docker (or Apptainer) with 24 GB of memory, a FreeSurfer license file, and hours of `recon-all` per sample |
 
 ## Layout
 
@@ -15,7 +16,8 @@ rule.
 workflow/Snakefile      targets all and segmentation
 workflow/rules/         common.smk (samples, paths, segmentation folder, container
                         runner), prepare.smk (staging and preparation of the T1),
-                        <backend>.smk (one per backend: spm.smk),
+                        <backend>.smk (one per backend: spm.smk,
+                        freesurfer.smk),
                         headmodel.smk (cedalion rules)
 workflow/scripts/       host scripts: stage_image.py, prepare_images.py
                         (numpy and nibabel only)
@@ -63,8 +65,8 @@ directory, as in a standalone run.
 The target `segmentation` runs the rules of the backend up to the segmentation folder
 and imports nothing from cedalion: the host needs Snakemake, numpy, nibabel and
 Docker (or Apptainer). The default target adds the cedalion rules `landmarks` and
-`headmodel`; run it in the cedalion environment. Give Docker 16 GB of memory and run
-one sample at a time.
+`headmodel`; run it in the cedalion environment. Give Docker the memory of the
+backend (table above) and run one sample at a time.
 
 Paths and switches go to `config/config.yaml` or the command line:
 
@@ -86,11 +88,13 @@ the entries shipped with the workflow, with the SHA256 of each MNI download.
   `cedalion.dot.utils.mni305_to_mni152`;
 - `deformation`: individual heads, the coordinates come from the `iy_` deformation
   field of the segmentation folder and so lie in its template space; with the
-  `spm` backend that is the space of SPM's template.
+  `spm` backend that is the space of SPM's template, with the `freesurfer` backend
+  MNI152 through the affine `talairach` registration by default.
 
-`backend` names the rules file that writes the segmentation folder of the sample
-(default: config `backend`, `spm`). The options of the backend go under the sample
-key of the same name, e.g. `spm: {background_removal: true}`.
+`backend` names the rules file that writes the segmentation folder of the sample,
+`spm` or `freesurfer` (default: config `backend`, `spm`). The options of the backend
+go under the sample key of the same name, e.g. `spm: {background_removal: true}`;
+the settings shared by its samples go under the config key of that name.
 
 ### Fiducials
 
@@ -155,12 +159,12 @@ per rule and ends with `spm_export`. That rule calls `export_segmentation` of th
 image, which crops what `remove_background` padded, clips the scalp to the volume of
 the prepared T1 and writes `segmentation.json`. Its options:
 
-- config `container`: the image (`image` for Docker, `apptainer_image` for
-  Apptainer);
-- config `spm_tpm`, per sample `spm: tpm`: the tissue probability map of SPM's
+- config `spm: image` for Docker, `spm: apptainer_image` for Apptainer;
+- config `spm: tpm`, per sample `spm: tpm`: the tissue probability map of SPM's
   segmentation, `eTPM` (default), `TPM` or a path to a 6-class map;
-- per sample `spm: background_removal` and `spm: atra` (with config `atra_home`),
-  which rename the segmented image to `<name>_head` and `<name>_RAS`;
+- per sample `spm: background_removal` and `spm: atra` (with config
+  `spm: atra_home`), which rename the segmented image to `<name>_head` and
+  `<name>_RAS`;
 - config `num_scalp_vertices` and `cortex_vertices`: vertex counts of the scalp and
   of the CAT12 cortex;
 - config `brain_surface`: the CAT12 cortex surface of `mask_brain.obj`, `pial`
@@ -171,9 +175,46 @@ the prepared T1 and writes `segmentation.json`. Its options:
 - config `atlas`: the parcels. The image's `label_subject_and_write_json.m`
   hard-codes `Schaefer17_600` and takes no atlas argument, so the schema allows only
   that value;
-- config `volume_meshes` and `maxvoxelvolume`: the tetrahedral mesh
+- config `spm: volume_meshes` and `spm: maxvoxelvolume`: the tetrahedral mesh
   `<results_dir>/<sample>/mesh6_maxvox<maxvoxelvolume>.msh`, a target of
   `segmentation` beside the folder.
+
+## The freesurfer backend
+
+`rules/freesurfer.smk` runs the rules of
+MRIsegmentation-FreeSurfer v0.2.0, each with the prefix `fs_`: `recon-all` on the
+prepared T1 (with a T2: `-T2 T2_<sample>.nii -T2pial`), SAMSEG, the atlas mapped onto
+the subject, the labels moved onto the grid of the prepared T1, then the masks,
+surfaces, parcels, deformation fields and `segmentation.json`. FreeSurfer programs run
+in the FreeSurfer image, the Python steps in the package image. Its options, all
+under the config key `freesurfer`:
+
+- `image`, `apptainer_image`: the FreeSurfer image (8.2.0 or later; `fs_version_check`
+  stops the run otherwise); `package_image`, `package_apptainer_image`: the image of
+  MRIsegmentation-FreeSurfer;
+- `license`: the FreeSurfer license file, mounted read-only into the FreeSurfer image.
+  Required unless config `container: engine` is `none`, which takes FreeSurfer and
+  the package from the local environment, and with `license: null` also its
+  `FS_LICENSE`;
+- `subjects_dir`: the FreeSurfer subject directories `<subjects_dir>/<sample>`
+  (default `<results_dir>/freesurfer/subjects`). A subject directory with
+  `scripts/recon-all.done` is used as it is, one without it is resumed, and a
+  missing one is made by `recon-all` from the prepared T1. No other rule writes into
+  it. To reuse a finished subject directory, copy it there under the sample's name;
+- `samseg_atlas`: `charm-combined` (default) or `default`, SAMSEG's own;
+  `samseg_threads`: threads of SAMSEG, 1 (default) gives the same result on every
+  run;
+- `mni_registration`: `y_` and `iy_` from the affine `talairach.xfm` (default) or from
+  recon-all's SynthMorph warp to MNI152 2009c (`synthmorph`);
+- config `num_scalp_vertices`, `cortex_vertices`, `brain_surface` and `atlas`, shared
+  with the spm backend.
+
+Intermediate files go to `<results_dir>/<sample>/freesurfer/`, files shared by all
+samples (build stamp, color table, atlas annotations) to `<results_dir>/freesurfer/`.
+Beside the files of the table, the backend writes `cortex_{pial,mid,white}.obj` and
+the labeled volume `parcellation_<atlas>.nii` with its color table
+`parcellation_<atlas>_lut.txt` into the segmentation folder; the last two are targets
+of `segmentation`. `fs_recon_all` asks for 24000 MB.
 
 ## Adding a backend
 
@@ -203,6 +244,9 @@ The Snakefile includes the rules file of every backend that a sample uses.
 | `surface_meshes`, `volume_meshes` | image (spm) | scalp surface, tetrahedral mesh |
 | `cat12`, `parcellation` | image (spm) | `mask_brain.obj`, `cortex_inflated.obj`, `parcels.json` |
 | `spm_export` | image (spm) | `segmentation/` |
+| `fs_version_check`, `fs_recon_all`, `fs_samseg`, `fs_color_table`, `fs_surf2surf`, `fs_surf2volseg`, `fs_mni152_warps` | FreeSurfer image (freesurfer) | subject directory, SAMSEG, build stamp, color table, atlas on the subject and on the conformed grid, SynthMorph warps as RAS fields |
+| `fs_atlas`, `fs_ribbon_cortex`, `fs_medial_wall`, `fs_transfer` | package image (freesurfer) | atlas annotations, labeled volume on the grid of the prepared T1 |
+| `fs_masks`, `fs_surfaces`, `fs_parcels`, `fs_deformations`, `fs_segmentation_json` | package image (freesurfer) | `segmentation/` |
 | `landmarks` | cedalion | `fiducials_estimate.mrk.json`, `fiducials_report.json`, `landmarks.mrk.json` on the scalp |
 | `headmodel` | cedalion | `headmodel/` with `headmodel_manifest.json` |
 
@@ -229,7 +273,9 @@ these params were recorded rerun `spm_segment` and `parcellation` once;
 The schemas in `workflow/schemas/` check the config and the sample sheet when
 the workflow starts. `common.smk` checks what a schema can't: the SHA256 digests
 (an unquoted digest of digits is read as a number by YAML), that a sample with the
-key `spm` has backend `spm`, and that `spm: atra` has `atra_home`.
+key `spm` has backend `spm`, that `spm: atra` has config `spm: atra_home`, and that
+samples with backend `freesurfer` have config `freesurfer: license` unless the engine
+is `none`.
 
 ## Tests
 

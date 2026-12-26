@@ -1321,9 +1321,9 @@ def _vertex_mni152(
             ``"mni305"`` the image RAS is MNI305 (Colin27), mapped with
             :data:`cedalion.dot.utils.mni305_to_mni152`;
             ``"deformation"`` the ``iy_`` deformation field of the segmentation is
-            sampled at the positions. With the MRIsegmentation image it lands in
-            the template space of SPM's tissue probability map, not in the RAS of
-            a particular MNI152 template.
+            sampled at the positions. It lands in the template space of the
+            registration that wrote the field, which need not be the RAS of a
+            particular MNI152 template.
         deformation: The ``iy_`` field, required for ``"deformation"``.
 
     Returns:
