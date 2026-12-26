@@ -1219,8 +1219,8 @@ def image_visualization(
     plotter.close()
 
 
-# Steps that assemble a head model folder from an MRIsegmentation run
-# (start_segmentation_cedalion), called by workflows/headmodel.
+# Steps that assemble a head model folder from the segmentation folder that a
+# backend of workflows/headmodel writes, called by its rules.
 
 # masks of the pipeline under the segmentation types of the shipped head models
 MASK_FILES = {
@@ -1459,7 +1459,7 @@ def make_landmarks(
     max_snap_mm: float = 20.0,
     max_estimate_distance_mm: float = 20.0,
 ):
-    """Build the 10-10 landmarks on the scalp surface of an MRIsegmentation run.
+    """Build the 10-10 landmarks on the scalp surface of a segmentation folder.
 
     The ``y_`` deformation field of the segmentation maps the MNI152 fiducials
     into the image; this estimate is written unsnapped to ``fiducials_estimate``.
@@ -1586,7 +1586,7 @@ def make_head_model(
     mni_deformation: str | None = None,
     inflated_surface: str | None = None,
 ):
-    """Write a head model folder from the outputs of an MRIsegmentation run.
+    """Write a head model folder from the files of a segmentation folder.
 
     The folder of ``manifest`` receives the masks, both surfaces, the brain vertex
     table (parcel and MNI152 coordinates per vertex), the parcel colors, the
