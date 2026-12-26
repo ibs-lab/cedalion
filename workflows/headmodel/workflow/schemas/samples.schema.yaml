@@ -48,7 +48,7 @@ $defs:
         additionalProperties: false
       backend:
         description: rules file rules/<backend>.smk; default config backend
-        enum: [spm]
+        enum: [spm, freesurfer]
       spm:
         description: options of the spm backend
         type: [object, "null"]

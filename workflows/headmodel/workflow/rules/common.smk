@@ -96,7 +96,7 @@ def load_samples(fname, shipped):
     The schema checks names, keys and types. Checked here: the SHA256 digests,
     because YAML reads an unquoted digest of digits as a number and the schema
     message would not say to quote it; that the key spm comes with backend spm;
-    and spm atra, which needs config atra_home. The files fiducials (unless
+    and spm atra, which needs config spm: atra_home. The files fiducials (unless
     estimate) and spm tpm become absolute paths: in the shipped sheet relative to
     workflows/headmodel, else to the working directory.
     """
@@ -128,8 +128,8 @@ def load_samples(fname, shipped):
         spm = sample["spm"] = sample.get("spm") or {}
         if spm.get("tpm") not in (None, "eTPM", "TPM"):
             spm["tpm"] = resolve(spm["tpm"])
-        if spm.get("atra") and not config.get("atra_home"):
-            raise ValueError(f"sample {name}: spm atra needs config atra_home")
+        if spm.get("atra") and not config["spm"].get("atra_home"):
+            raise ValueError(f"sample {name}: spm atra needs config spm: atra_home")
     return samples
 
 
@@ -217,10 +217,12 @@ def docker_is_rootless():
 def runner(image, apptainer_image, binds=(), env=()):
     """Command prefix that runs a program inside a container image.
 
-    image is the image for docker, apptainer_image the one for apptainer. The
-    results folder is mounted at the same path, so the commands use host paths.
-    Every job gets its own TMPDIR ($tmp, created by the shell line of the rule):
-    tools such as iso2mesh write intermediate files with fixed names there.
+    image is the image for docker, apptainer_image the one for apptainer. binds
+    are (host, container) pairs, or (host, container, "ro") for a read-only
+    mount. The results folder is mounted at the same path, so the commands use
+    host paths. Every job gets its own TMPDIR ($tmp, created by the shell line of
+    the rule): tools such as iso2mesh write intermediate files with fixed names
+    there.
     """
     c = config["container"]
     engine = c["engine"]
@@ -243,16 +245,21 @@ def runner(image, apptainer_image, binds=(), env=()):
         else:
             user_flag = f"--user {shlex.quote(str(user))}"
             env.append(("HOME", '"$tmp"'))
-        vols = " ".join(f"-v {shlex.quote(h)}:{shlex.quote(k)}" for h, k in binds)
+        vols = " ".join(f"-v {bind_spec(b)}" for b in binds)
         envs = " ".join(f"-e {k}={v}" for k, v in env)
         return (f'docker run --rm {user_flag} {vols} -v "$tmp":"$tmp" {envs} '
                 f"{extra} {image}")
     if engine == "apptainer":
-        vols = " ".join(f"--bind {shlex.quote(h)}:{shlex.quote(k)}" for h, k in binds)
+        vols = " ".join(f"--bind {bind_spec(b)}" for b in binds)
         envs = " ".join(f"--env {k}={v}" for k, v in env)
         return (f'apptainer exec {vols} --bind "$tmp":"$tmp" {envs} {extra} '
                 f"{apptainer_image}")
     raise ValueError(f"container engine must be docker, apptainer or none: {engine!r}")
+
+
+def bind_spec(bind):
+    """host:container of a mount, with :ro appended for a read-only one."""
+    return ":".join(shlex.quote(part) for part in bind)
 
 
 def mriseg_shell(binds=(), env=()):
@@ -262,12 +269,12 @@ def mriseg_shell(binds=(), env=()):
     deletes the outputs of a job before it runs it. The MATLAB Runtime cache goes
     to the job's temp folder, so that parallel jobs don't share it.
     """
-    c = config["container"]
+    spm = config["spm"]
     env = [("MCR_CACHE_ROOT", '"$tmp/mcr"'), *env]
     return (
         'tmp=$(mktemp -d "${{TMPDIR:-/tmp}}/mriseg.XXXXXX"); '
         "trap 'rm -rf \"$tmp\"' EXIT; "
-        f"{runner(c['image'], c['apptainer_image'], binds, env)} "
+        f"{runner(spm['image'], spm['apptainer_image'], binds, env)} "
         'mriseg "{params.cmd}" > {log} 2>&1'
     )
 
@@ -278,7 +285,7 @@ def matlab_str(path):
 
 def spm_tpm(sample):
     """MATLAB expression of the tissue probability map and its host folder."""
-    choice = SAMPLES[sample]["spm"].get("tpm") or config["spm_tpm"]
+    choice = SAMPLES[sample]["spm"].get("tpm") or config["spm"]["tpm"]
     if choice == "eTPM":
         return "fullfile(pwd, 'Huang_et_al_2013', 'eTPM.nii')", None
     if choice == "TPM":
@@ -360,3 +367,104 @@ def fiducials_file(wc):
     """The sample's fiducials file; none for the keyword estimate."""
     fiducials = SAMPLES[wc.sample]["fiducials"]
     return [] if fiducials == "estimate" else fiducials
+
+
+# ---------------------------------------------------------------------------
+# Helpers of the freesurfer backend (rules/freesurfer.smk)
+# ---------------------------------------------------------------------------
+FREESURFER_SAMPLES = [s for s in SAMPLES if SAMPLES[s]["backend"] == "freesurfer"]
+FS_CONFIG = config["freesurfer"]
+FS_SUBJECTS_DIR = config_path(FS_CONFIG["subjects_dir"]
+                              or f"{RESULTS_DIR}/freesurfer/subjects")
+FS_LICENSE = config_path(FS_CONFIG["license"]) if FS_CONFIG["license"] else None
+if FREESURFER_SAMPLES and FS_LICENSE is None and config["container"]["engine"] != "none":
+    raise ValueError(
+        f"samples {', '.join(FREESURFER_SAMPLES)}: backend freesurfer needs config "
+        "freesurfer: license, the FreeSurfer license file (unless container engine "
+        "is none)"
+    )
+FS_ATLAS = config["atlas"]
+# annotation files of each atlas on fsaverage, <hemisphere>.<name>
+FS_ATLAS_FILE_NAMES = {"Schaefer17_600": "Schaefer2018_600Parcels_17Networks_order.annot"}
+FS_HEMISPHERES = ["lh", "rh"]
+FS_MNI_REGISTRATION = FS_CONFIG["mni_registration"]
+FS_RECON_ALL_MEM_MB = 24000
+FS_CLI = "python -m mrisegmentation.freesurfer"
+
+# intermediate files of a sample, files shared by all samples, subject directory
+FS_WORK_DIR = f"{SAMPLE_DIR}/freesurfer"
+FS_SHARED_DIR = f"{RESULTS_DIR}/freesurfer"
+FS_SUBJECT = f"{FS_SUBJECTS_DIR}/{{sample}}"
+FS_VERSION_FILE = f"{FS_SHARED_DIR}/freesurfer_version.txt"
+FS_COLOR_TABLE = f"{FS_SHARED_DIR}/FreeSurferColorLUT.txt"
+FS_ATLAS_FILES = [f"{FS_SHARED_DIR}/atlas/{h}.{FS_ATLAS_FILE_NAMES[FS_ATLAS]}"
+                  for h in FS_HEMISPHERES]
+FS_RECON_ALL_DONE = f"{FS_WORK_DIR}/recon_all.done"
+FS_SUBJECT_ANNOT = f"{FS_WORK_DIR}/{{hemisphere}}.{FS_ATLAS}.annot"
+FS_ASEG_RIBBON_CORTEX = f"{FS_WORK_DIR}/aseg_ribbon_cortex.mgz"
+FS_SURF2VOLSEG = f"{FS_WORK_DIR}/{FS_ATLAS}+aseg_surf2volseg.mgz"
+FS_LABELS_CONFORMED = f"{FS_WORK_DIR}/{FS_ATLAS}+aseg.mgz"
+FS_LABELS = f"{FS_WORK_DIR}/{FS_ATLAS}+aseg.nii"
+FS_SAMSEG = f"{FS_WORK_DIR}/samseg/seg.mgz"
+FS_CORTEX_SUBSET = f"{FS_WORK_DIR}/cortex_subset.json"
+FS_WARPS = {
+    "warp": f"{FS_WORK_DIR}/mni152_warp_ras.nii.gz",
+    "inverse_warp": f"{FS_WORK_DIR}/mni152_inverse_warp_ras.nii.gz",
+}
+FS_SYNTHMORPH_DIR = "mri/transforms/synthmorph.1.0mm.1.0mm"
+# folders of the SAMSEG atlases under $FREESURFER_HOME/average/samseg
+FS_SAMSEG_ATLAS_DIRS = {"charm-combined": "samseg+cc+pons+verm+charm+wmcrowns",
+                        "default": None}
+
+
+def freesurfer_shell(image, command):
+    """Shell line that runs command (bash, Snakemake placeholders allowed) in an image.
+
+    image is freesurfer (FreeSurfer programs) or package (the Python steps of
+    MRIsegmentation-FreeSurfer). The subjects folder is mounted at its path and
+    SUBJECTS_DIR set; the FreeSurfer image also gets the license, read-only, as
+    FS_LICENSE. The log is written on the host. With engine none, FreeSurfer and
+    the package come from the local environment.
+    """
+    if image == "freesurfer":
+        images = FS_CONFIG["image"], FS_CONFIG["apptainer_image"]
+    elif image == "package":
+        images = FS_CONFIG["package_image"], FS_CONFIG["package_apptainer_image"]
+    else:
+        raise ValueError(f"image must be freesurfer or package: {image!r}")
+    binds = [(FS_SUBJECTS_DIR, FS_SUBJECTS_DIR)]
+    env = [("SUBJECTS_DIR", shlex.quote(FS_SUBJECTS_DIR))]
+    if image == "freesurfer" and FS_LICENSE:
+        binds.append((FS_LICENSE, FS_LICENSE, "ro"))
+        env.append(("FS_LICENSE", shlex.quote(FS_LICENSE)))
+    return (
+        f"mkdir -p {shlex.quote(FS_SUBJECTS_DIR)}; "
+        'tmp=$(mktemp -d "${{TMPDIR:-/tmp}}/freesurfer.XXXXXX"); '
+        "trap 'rm -rf \"$tmp\"' EXIT; "
+        f"{runner(*images, binds, env)} bash -c {shlex.quote(command)} > {{log}} 2>&1"
+    )
+
+
+def freesurfer_output_folder(wildcards, output):
+    return os.path.dirname(output[0])
+
+
+def freesurfer_subject_dir(wildcards):
+    return FS_SUBJECT.format(sample=wildcards.sample)
+
+
+def freesurfer_samseg_atlas_argument():
+    folder = FS_SAMSEG_ATLAS_DIRS[FS_CONFIG["samseg_atlas"]]
+    return "" if folder is None else f" --atlas $FREESURFER_HOME/average/samseg/{folder}"
+
+
+def freesurfer_deformation_inputs(wildcards):
+    if FS_MNI_REGISTRATION == "synthmorph":
+        return {name: path.format(sample=wildcards.sample) for name, path in FS_WARPS.items()}
+    return {"recon": FS_RECON_ALL_DONE.format(sample=wildcards.sample)}
+
+
+def freesurfer_deformation_arguments(wildcards, input):
+    if FS_MNI_REGISTRATION == "synthmorph":
+        return f"--warp {input.warp} --inverse-warp {input.inverse_warp}"
+    return f"--subject-dir {freesurfer_subject_dir(wildcards)}"

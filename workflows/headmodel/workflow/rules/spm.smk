@@ -17,14 +17,14 @@ CAT12 = "fullfile(pwd, 'fieldtrip', 'external', 'spm12', 'toolbox', 'cat12')"
 
 SCALP_VERTICES = int(config["num_scalp_vertices"])
 CORTEX_VERTICES = int(config["cortex_vertices"])
-MAX_VOXEL_VOLUME = config["maxvoxelvolume"]
+MAX_VOXEL_VOLUME = config["spm"]["maxvoxelvolume"]
 MAX_VOXEL_VOLUME = (str(int(MAX_VOXEL_VOLUME)) if float(MAX_VOXEL_VOLUME).is_integer()
                     else str(MAX_VOXEL_VOLUME))
 
-# the volume mesh, if config volume_meshes is true
+# the volume mesh, if config spm: volume_meshes is true
 EXTRA_TARGETS["spm"] = lambda sample: (
     [f"{RESULTS_DIR}/{sample}/mesh6_maxvox{MAX_VOXEL_VOLUME}.msh"]
-    if flag(config["volume_meshes"]) else []
+    if flag(config["spm"]["volume_meshes"]) else []
 )
 
 
@@ -63,13 +63,13 @@ use rule remove_background as remove_background_with_t2 with:
         sample=spm_with_t2(True),
 
 
-ATRA_HOME = config.get("atra_home") or ""
+ATRA_HOME = config["spm"].get("atra_home") or ""
 ATRA_BINDS = [(os.path.abspath(ATRA_HOME), os.path.abspath(ATRA_HOME))] if ATRA_HOME else []
 ATRA_ENV = [("ARTHOME", shlex.quote(os.path.abspath(ATRA_HOME)))] if ATRA_HOME else []
 
 
 rule atra:
-    """ACPC alignment with ATRA (not in the image: mounted from config atra_home)."""
+    """ACPC alignment with ATRA (not in the image: mounted from config spm: atra_home)."""
     input:
         t1=f"{SAMPLE_DIR}/{{base}}.nii",
     output:

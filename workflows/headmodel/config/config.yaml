@@ -15,15 +15,14 @@ input_dir: .
 results_dir: results
 
 # Default of the per-sample key backend: the rules file rules/<backend>.smk that
-# writes the segmentation folder. spm is the only backend so far.
+# writes the segmentation folder, spm or freesurfer.
 backend: spm
 
+# How the backends run their images.
 container:
-  # docker | apptainer | none (mriseg on the PATH of the host)
+  # docker | apptainer | none (the programs of the backend on the PATH of the
+  # host)
   engine: docker
-  # image of the spm backend
-  image: ghcr.io/harmening/mrisegmentation:v1.3.0
-  apptainer_image: docker://ghcr.io/harmening/mrisegmentation:v1.3.0
   # docker only: host (run as the calling user, so output files are yours;
   # with rootless Podman or Docker that is root in the container), root, or
   # "uid:gid"
@@ -31,30 +30,56 @@ container:
   # appended to docker run / apptainer exec
   extra_args: ""
 
-# Tissue probability map of SPM's segmentation: eTPM (pipeline default), TPM
-# (SPM12's own) or a path to a 6-class map. Per sample: key spm: tpm.
-spm_tpm: eTPM
-
-# Vertex counts of the scalp surface mesh and of the CAT12 cortex surface
-# (mask_brain.obj, about half per hemisphere); maximal tetrahedron volume of the
-# volume mesh.
+# Vertex counts of the scalp surface and of the cortex surface (mask_brain.obj,
+# about half per hemisphere).
 num_scalp_vertices: 15000
 cortex_vertices: 25000
-maxvoxelvolume: 2
-volume_meshes: true
 
-# CAT12 cortex surface used as mask_brain.obj: pial, mid or white. pial matches
-# the FreeSurfer pial surface of cedalion's current default head models. The
-# inflated cortex always comes from the white surface.
+# Cortex surface used as mask_brain.obj: pial, mid or white. pial matches the
+# FreeSurfer pial surface of cedalion's current default head models. The inflated
+# cortex always comes from the white surface.
 brain_surface: pial
 
-# Cortical atlas of parcels.json; label_subject_and_write_json of the image
-# supports only Schaefer17_600.
+# Cortical atlas of parcels.json; both backends support only Schaefer17_600.
 atlas: Schaefer17_600
 
-# ATRA (per sample spm: atra) is in no image; give the folder of an ATRA
-# installation.
-atra_home: null
+# The spm backend (rules/spm.smk).
+spm:
+  image: ghcr.io/harmening/mrisegmentation:v1.3.0
+  apptainer_image: docker://ghcr.io/harmening/mrisegmentation:v1.3.0
+  # Tissue probability map of SPM's segmentation: eTPM (pipeline default), TPM
+  # (SPM12's own) or a path to a 6-class map. Per sample: key spm: tpm.
+  tpm: eTPM
+  # ATRA (per sample spm: atra) is in no image; give the folder of an ATRA
+  # installation.
+  atra_home: null
+  # Tetrahedral mesh with tissue labels, and its maximal tetrahedron volume.
+  volume_meshes: true
+  maxvoxelvolume: 2
+
+# The freesurfer backend (rules/freesurfer.smk). FreeSurfer programs run in the
+# FreeSurfer image, the Python steps of MRIsegmentation-FreeSurfer in the package
+# image.
+freesurfer:
+  image: freesurfer/freesurfer:8.2.0
+  apptainer_image: docker://freesurfer/freesurfer:8.2.0
+  package_image: ghcr.io/harmening/mrisegmentation-freesurfer:v0.2.0
+  package_apptainer_image: docker://ghcr.io/harmening/mrisegmentation-freesurfer:v0.2.0
+  # FreeSurfer license file, mounted read-only; required unless engine is none
+  # (then FS_LICENSE of the environment)
+  license: null
+  # FreeSurfer subject directories <subjects_dir>/<sample>; null:
+  # <results_dir>/freesurfer/subjects. A finished one is used as it is, an
+  # unfinished one is resumed.
+  subjects_dir: null
+  # SAMSEG atlas: charm-combined (samseg+cc+pons+verm+charm+wmcrowns) or default
+  # (SAMSEG's own)
+  samseg_atlas: charm-combined
+  # Threads of SAMSEG; with one thread its result is repeatable.
+  samseg_threads: 1
+  # y_ and iy_: talairach (talairach.xfm, affine) or synthmorph (recon-all's
+  # SynthMorph warp to MNI152 2009c)
+  mni_registration: talairach
 
 # Defaults of the per-sample keys mni_from and ras_crs (see samples.yaml);
 # ras_crs null keeps the name cedalion derives from the NIfTI header.

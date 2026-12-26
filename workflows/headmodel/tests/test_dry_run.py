@@ -29,7 +29,7 @@ def dry_run(tmp_path, keys):
     return subprocess.run(
         ["snakemake", "-s", str(SNAKEFILE), "-n", "--config",
          f"samples={samples}", f"results_dir={tmp_path / 'results'}",
-         f"atra_home={tmp_path / 'atra'}"],
+         f"spm={{atra_home: {tmp_path / 'atra'}}}"],
         cwd=tmp_path, capture_output=True, text=True,
     )
 
@@ -73,6 +73,145 @@ def test_spm_options_outside_key_spm_are_rejected(tmp_path, keys, key):
     output = result.stdout + result.stderr
     assert result.returncode != 0
     assert f"'{key}' was unexpected" in output, output
+
+
+@pytest.mark.parametrize(
+    "setting, key",
+    [
+        ("spm_tpm=TPM", "spm_tpm"),
+        ("atra_home=atra", "atra_home"),
+        ("volume_meshes=false", "volume_meshes"),
+        ("maxvoxelvolume=3", "maxvoxelvolume"),
+        ("container={image: x}", "image"),
+        ("container={apptainer_image: x}", "apptainer_image"),
+    ],
+)
+def test_backend_settings_outside_their_block_are_rejected(tmp_path, setting, key):
+    """Settings of a backend are valid only in its config block, e.g. spm: tpm."""
+    t1 = tmp_path / "t1.nii"
+    nib.save(nib.Nifti1Image(np.zeros((4, 4, 4), np.float32), np.eye(4)), t1)
+    (tmp_path / "samples.yaml").write_text(
+        f"samples:\n  subj:\n    t1: {t1}\n    fiducials: estimate\n")
+    result = subprocess.run(
+        ["snakemake", "-s", str(SNAKEFILE), "-n", "--config",
+         f"samples={tmp_path / 'samples.yaml'}", f"results_dir={tmp_path / 'results'}",
+         setting],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert f"'{key}' was unexpected" in output, output
+
+
+FREESURFER_RULES = {
+    "fs_version_check", "fs_recon_all", "fs_samseg", "fs_color_table", "fs_atlas",
+    "fs_surf2surf", "fs_ribbon_cortex", "fs_surf2volseg", "fs_medial_wall",
+    "fs_transfer", "fs_masks", "fs_surfaces", "fs_parcels", "fs_deformations",
+    "fs_segmentation_json",
+}
+
+
+def sheet_dry_run(tmp_path, samples, *settings):
+    """Dry run with -p of target all for the given lines of the sample sheet."""
+    nib.save(nib.Nifti1Image(np.zeros((4, 4, 4), np.float32), np.eye(4)),
+             tmp_path / "t1.nii")
+    (tmp_path / "license.txt").write_text("license\n")
+    (tmp_path / "samples.yaml").write_text("samples:\n" + samples)
+    return subprocess.run(
+        ["snakemake", "-s", str(SNAKEFILE), "-n", "-p", "--config",
+         f"samples={tmp_path / 'samples.yaml'}", f"input_dir={tmp_path}",
+         f"results_dir={tmp_path / 'results'}", *settings],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+
+
+def jobs(output):
+    """(rule, sample wildcard or None, shell line or None) of every printed job."""
+    found = []
+    for block in output.split("\nrule ")[1:]:
+        rule = block.split(":", 1)[0]
+        lines = block.splitlines()
+        wildcards = next((line for line in lines if "wildcards:" in line), "")
+        sample = next((part.split("=", 1)[1] for part in
+                       wildcards.split("wildcards:", 1)[-1].strip().split(", ")
+                       if part.startswith("sample=")), None)
+        shell = next((line.split(":", 1)[1].strip() for line in lines
+                      if line.startswith("Shell command:")), None)
+        found.append((rule, sample, shell))
+    return found
+
+
+def test_freesurfer_sample_runs_only_freesurfer_rules(tmp_path):
+    """A sample with backend freesurfer needs the fs_ rules and the cedalion rules.
+
+    With the default mni_registration talairach, fs_mni152_warps is not needed.
+    """
+    result = sheet_dry_run(
+        tmp_path,
+        "  sub-01:\n    t1: t1.nii\n    backend: freesurfer\n    fiducials: estimate\n",
+        f"freesurfer={{license: {tmp_path / 'license.txt'}}}",
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    rules = {rule for rule, _, _ in jobs(output)}
+    assert rules == FREESURFER_RULES | {"stage_t1", "prepare", "landmarks",
+                                        "headmodel", "all"}
+
+
+def test_mixed_sheet_takes_each_sample_to_its_backend(tmp_path):
+    """With one sample per backend, every backend job is one of its sample's backend."""
+    result = sheet_dry_run(
+        tmp_path,
+        "  sub-fs:\n    t1: t1.nii\n    backend: freesurfer\n    fiducials: estimate\n"
+        "  sub-spm:\n    t1: t1.nii\n    fiducials: estimate\n",
+        f"freesurfer={{license: {tmp_path / 'license.txt'}}}",
+    )
+    output = result.stdout + result.stderr
+    assert "AmbiguousRuleException" not in output
+    assert result.returncode == 0, output
+    found = jobs(output)
+    spm_rules = {"spm_segment", "tissue_masks", "surface_meshes", "volume_meshes",
+                 "cat12", "parcellation", "spm_export"}
+    assert {(rule, sample) for rule, sample, _ in found if rule in spm_rules} == {
+        (rule, "sub-spm") for rule in spm_rules}
+    per_sample = {(rule, sample) for rule, sample, _ in found
+                  if rule in FREESURFER_RULES and sample is not None}
+    assert {sample for _, sample in per_sample} == {"sub-fs"}
+    assert {rule for rule, _, _ in found} >= FREESURFER_RULES | spm_rules
+
+
+def test_t2_goes_to_recon_all_with_t2pial(tmp_path):
+    """recon-all gets -T2 <T2> -T2pial for a sample with a T2, and neither without."""
+    result = sheet_dry_run(
+        tmp_path,
+        "  sub-t1:\n    t1: t1.nii\n    backend: freesurfer\n    fiducials: estimate\n"
+        "  sub-t2:\n    t1: t1.nii\n    t2: t1.nii\n    backend: freesurfer\n"
+        "    fiducials: estimate\n",
+        f"freesurfer={{license: {tmp_path / 'license.txt'}}}",
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    shells = {sample: shell for rule, sample, shell in jobs(output)
+              if rule == "fs_recon_all"}
+    t2 = (tmp_path / "results" / "sub-t2" / "T2_sub-t2.nii").as_posix()
+    assert f"-T2 {t2} -T2pial -all" in shells["sub-t2"]
+    assert "-s sub-t2 -all -T2pial" in shells["sub-t2"]
+    assert "-T2" not in shells["sub-t1"]
+
+
+@pytest.mark.parametrize("engine, fails", [("docker", True), ("apptainer", True),
+                                           ("none", False)])
+def test_freesurfer_needs_a_license_in_a_container(tmp_path, engine, fails):
+    """Without config freesurfer: license only engine none runs a freesurfer sample."""
+    result = sheet_dry_run(
+        tmp_path,
+        "  sub-01:\n    t1: t1.nii\n    backend: freesurfer\n    fiducials: estimate\n",
+        f"container={{engine: {engine}}}",
+    )
+    output = result.stdout + result.stderr
+    assert (result.returncode != 0) == fails, output
+    message = "sub-01: backend freesurfer needs config freesurfer: license"
+    assert (message in output) == fails
 
 
 def test_test_config_dry_run_resolves(tmp_path):
