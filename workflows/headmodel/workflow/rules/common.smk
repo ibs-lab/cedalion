@@ -117,7 +117,9 @@ def load_samples(fname, shipped):
                     f"sample {name}: {key} must be 64 hex digits (quote it in YAML), "
                     f"got {digest!r}"
                 )
-        sample["prepare"] = sample.get("prepare") or {}
+        # a null of the sample stays: it switches the resampling off
+        sample["prepare"] = {"resample_mm": config["resample_mm"],
+                             **(sample.get("prepare") or {})}
         sample.setdefault("backend", config["backend"])
         sample.setdefault("mni_from", config["mni_from"])
         sample.setdefault("ras_crs", config["ras_crs"])

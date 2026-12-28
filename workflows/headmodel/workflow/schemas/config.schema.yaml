@@ -25,6 +25,10 @@ properties:
     type: string
   backend:
     $ref: "#/$defs/backend"
+  resample_mm:
+    description: voxel size in mm; null keeps the grid of the scan
+    type: [number, "null"]
+    exclusiveMinimum: 0
   container:
     type: object
     properties:
@@ -125,6 +129,7 @@ required:
   - samples
   - results_dir
   - backend
+  - resample_mm
   - container
   - num_scalp_vertices
   - cortex_vertices

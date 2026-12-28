@@ -33,7 +33,7 @@ use rule stage_t1 as stage_t2 with:
 
 
 rule prepare:
-    """Resample (box mean) and erase regions of the T1; a copy without switches."""
+    """Resample (box mean) and erase regions of the T1; a copy if nothing is to do."""
     input:
         t1=f"{SAMPLE_DIR}/input/t1.nii",
     output:
@@ -41,7 +41,7 @@ rule prepare:
     log:
         f"{LOG_DIR}/prepare.log",
     params:
-        resample_mm=lambda wc: prepare_params(wc).get("resample_mm"),
+        resample_mm=lambda wc: prepare_params(wc)["resample_mm"],
         erase=lambda wc: prepare_params(wc).get("erase"),
     wildcard_constraints:
         sample=sample_regex([s for s in SAMPLES if not has_t2(s)]),

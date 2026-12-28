@@ -289,6 +289,37 @@ def test_prepare_images_resamples_t1_and_t2_to_one_grid(tmp_path):
     np.testing.assert_allclose(b.get_fdata(), 3 * a.get_fdata(), rtol=1e-6)
 
 
+@pytest.mark.parametrize("axes", [np.eye(3), rotation()], ids=["straight", "oblique"])
+@pytest.mark.parametrize("voxel_mm", [(1, 1, 1), (1.000005, 1, 0.99999994)],
+                         ids=["1 mm", "rounded header"])
+def test_prepare_images_copies_a_scan_with_the_target_voxel_size(
+        tmp_path, axes, voxel_mm):
+    """A scan of 1 mm voxels keeps its bytes, data type and grid, T1 and T2."""
+    data = np.arange(4 * 5 * 6).reshape(4, 5, 6)
+    for name in ("t1", "t2"):
+        img = oblique_image(data, voxel_mm, axes)
+        img.set_data_dtype(np.int16)
+        img.to_filename(tmp_path / f"{name}.nii")
+    prep.prepare_images(tmp_path / "t1.nii", tmp_path / "a.nii", tmp_path / "t2.nii",
+                        tmp_path / "b.nii", resample_mm=1)
+    assert (tmp_path / "a.nii").read_bytes() == (tmp_path / "t1.nii").read_bytes()
+    assert (tmp_path / "b.nii").read_bytes() == (tmp_path / "t2.nii").read_bytes()
+
+
+@pytest.mark.parametrize("voxel_mm, shape", [
+    ((0.5, 0.5, 0.5), (10, 10, 10)),
+    ((1, 1, 1.25), (20, 20, 25)),
+    ((0.9375, 1, 1), (19, 20, 20)),
+])
+def test_prepare_images_resamples_if_one_voxel_edge_differs(tmp_path, voxel_mm, shape):
+    """One edge other than 1 mm is enough: 20 voxels of 0.9375 mm are 18.75 mm."""
+    oblique_image(np.ones((20, 20, 20)), voxel_mm).to_filename(tmp_path / "t1.nii")
+    prep.prepare_images(tmp_path / "t1.nii", tmp_path / "a.nii", resample_mm=1)
+    out = nib.load(tmp_path / "a.nii")
+    assert out.shape == shape
+    np.testing.assert_allclose(nib.affines.voxel_sizes(out.affine), 1, rtol=1e-6)
+
+
 def test_prepare_images_without_switches_copies(tmp_path):
     """Without prepare switches the image is copied unchanged."""
     image(np.arange(64).reshape(4, 4, 4)).to_filename(tmp_path / "t1.nii")

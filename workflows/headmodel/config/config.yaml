@@ -18,6 +18,12 @@ results_dir: results
 # writes the segmentation folder, spm or freesurfer.
 backend: spm
 
+# Voxel size in mm of the prepared T1 (and T2), and so of the segmentation folder
+# and the head model; MCX assumes cubic voxels and the forward models are tested
+# only with 1 mm ones. A scan that has this voxel size is copied unchanged; null
+# keeps the grid of every scan. Per sample: key prepare: resample_mm.
+resample_mm: 1
+
 # How the backends run their images.
 container:
   # docker | apptainer | none (the programs of the backend on the PATH of the

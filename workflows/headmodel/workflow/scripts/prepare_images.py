@@ -14,6 +14,10 @@ import numpy as np
 
 AXES = ("x", "y", "z")
 
+# Relative deviation of a voxel edge from resample_mm that counts as rounding of the
+# header: 0.001 is a quarter voxel over 256 voxels.
+VOXEL_SIZE_TOLERANCE = 1e-3
+
 
 def _float_image(data: np.ndarray, affine: np.ndarray, reference: nib.Nifti1Image):
     """A float32 NIfTI with the sform and qform codes of ``reference``."""
@@ -84,6 +88,20 @@ def resample_box_mean(image: nib.Nifti1Image, voxel_mm: float) -> nib.Nifti1Imag
     return _float_image(data, affine @ scale, image)
 
 
+def has_voxel_size(image: nib.Nifti1Image, voxel_mm: float) -> bool:
+    """Whether every voxel edge of an image is ``voxel_mm`` long.
+
+    Edges within ``VOXEL_SIZE_TOLERANCE`` of ``voxel_mm`` count as equal. The
+    orientation of the image does not matter.
+
+    Args:
+        image: Image with any orientation and voxel size.
+        voxel_mm: Voxel size in mm.
+    """
+    edges = np.linalg.norm(image.affine[:3, :3], axis=0)
+    return np.allclose(edges, voxel_mm, rtol=VOXEL_SIZE_TOLERANCE, atol=0)
+
+
 def voxel_centers_in_region(image: nib.Nifti1Image, region: dict) -> np.ndarray:
     """Mask of the voxels whose centers lie in a box in world mm.
 
@@ -138,7 +156,8 @@ def erase_regions(image: nib.Nifti1Image, regions: list[dict]):
 def prepare_images(t1, t1_out, t2=None, t2_out=None, resample_mm=None, erase=None):
     """Apply the host-side preparation switches to T1 and the optional T2.
 
-    Without a switch the images are copied unchanged.
+    Without a switch the images are copied unchanged, also when the voxels of the
+    T1 already have the size ``resample_mm``.
 
     Args:
         t1: Staged T1.
@@ -166,14 +185,16 @@ def prepare_images(t1, t1_out, t2=None, t2_out=None, resample_mm=None, erase=Non
             )
         images[t2_out] = t2_image
 
+    # decided on the T1 for both, so that they stay on one grid
+    resample = bool(resample_mm) and not has_voxel_size(images[t1_out], resample_mm)
     for target, image in images.items():
-        if resample_mm:
+        if resample:
             image = resample_box_mean(image, resample_mm)
         if erase:
             image, changed = erase_regions(image, erase)
             print(f"{target}: voxels changed per erase region: {changed}")
         Path(target).parent.mkdir(parents=True, exist_ok=True)
-        if resample_mm or erase:
+        if resample or erase:
             image.to_filename(target)
         else:
             shutil.copyfile(image.get_filename(), target)

@@ -2,10 +2,10 @@
 # (symmetric and asymmetric), from the unmodified MNI downloads. Image paths are
 # relative to config input_dir. Keys per sample:
 #   t1, t2 (optional)      image paths; t1_sha256, t2_sha256 checked when staged
-#   prepare (all optional, off by default)
-#     resample_mm          mean over boxes of this voxel size in mm, any
-#                          orientation and voxel size of the scan; for scans
-#                          finer than about 1 mm: 1 (see README.md)
+#   prepare (all optional)
+#     resample_mm          overrides config resample_mm (1), the voxel size in mm
+#                          that the scan is resampled to; null keeps the grid of
+#                          the scan (see README.md)
 #     erase                boxes in world mm, {x: [min, max], y: [...], z: [...]},
 #                          set to zero in every contrast before the segmentation
 #   backend                spm | freesurfer: rules file that writes the
@@ -60,8 +60,6 @@ samples:
     t1_sha256: 10b86cacc27ce5506061c4d638d65046d41a63d23efe5c334e70fe6d37972e7f
     t2: mni_colin27_2008_nifti/colin27_t2_tal_hires.nii
     t2_sha256: d33aeb2b4028e88abfd3bd8011913e915b81853a87e6ce9126faaad1192b56e9
-    prepare:
-      resample_mm: 1
     spm:
       background_removal: true
     mni_from: mni305

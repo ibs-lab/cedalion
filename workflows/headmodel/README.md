@@ -98,18 +98,26 @@ the settings shared by its samples go under the config key of that name.
 
 ### Resampling
 
-`prepare: {resample_mm: 1}` resamples the T1 (and T2) to isotropic voxels of 1 mm
-before the segmentation. It takes scans of any orientation and voxel size. Each new
-voxel is the mean of the scan over the box of that voxel, weighted by the overlap with
-each source voxel. The new grid keeps the axes of the scan and is centered on its
-field of view, with `ceil(extent / resample_mm)` voxels per axis. A box that reaches
-past the field of view averages over the covered part. Where the voxels of the scan
-are thicker than `resample_mm`, the result is piecewise constant along that axis, so
-it adds no detail.
+`prepare` resamples the T1 (and T2) to isotropic voxels of 1 mm before the
+segmentation, because MCX assumes cubic voxels and cedalion's forward models are
+tested only with 1 mm ones (other sizes give a warning). The segmentation folder
+and the head model lie on the new grid. Config `resample_mm`
+(default 1) sets the voxel size for every sample, `prepare: {resample_mm: ...}` for
+one sample. `null` switches the resampling off: `prepare: {resample_mm: null}` keeps
+the grid of that scan (for all samples on the command line: `--config resample_mm=`).
 
-Set it for scans finer than about 1 mm, because the memory of a run grows with the
-number of voxels ([SAMSEG on such a scan](#the-freesurfer-backend)). The segmentation
-folder and the head model then lie on the new grid.
+A scan whose voxel edges all equal `resample_mm` within 0.1 % is copied unchanged,
+whatever its orientation. In every other scan, each new voxel is the mean of the scan
+over the box of that voxel, weighted by the overlap with each source voxel. The new
+grid keeps the axes of the scan and is centered on its field of view, with
+`ceil(extent / resample_mm)` voxels per axis. A box that reaches past the field of
+view averages over the covered part.
+
+- Scans finer than `resample_mm` lose resolution, and the run needs less memory,
+  which grows with the number of voxels
+  ([SAMSEG on such a scan](#the-freesurfer-backend)).
+- Scans coarser than `resample_mm` are resampled too. Along an axis with thicker
+  voxels the result is piecewise constant, so it adds no detail.
 
 ### Fiducials
 
@@ -234,8 +242,8 @@ of `segmentation`. `y_` and `iy_` come from the affine `talairach.xfm`.
 `fs_recon_all` asks for 24000 MB.
 
 SAMSEG's memory grows with the number of voxels. On a scan of 512 x 512 x 160 voxels of 0.48 x 0.48 x 1 mm it needed more than
-15 GiB, while on the same scan resampled to 1 mm it needed 7.2 GiB (`docs/methods.md` of MRIsegmentation-FreeSurfer v0.3.0). Set
-[`prepare: {resample_mm: 1}`](#resampling) for such a scan.
+15 GiB, while on the same scan resampled to 1 mm it needed 7.2 GiB (`docs/methods.md` of MRIsegmentation-FreeSurfer v0.3.0). Keep
+the default [`resample_mm: 1`](#resampling) for such a scan.
 
 ## Adding a backend
 
@@ -289,7 +297,11 @@ changed (`cortex_vertices`, the TPM, `erase`, `resample_mm`) or when its set of
 inputs changed (`workflow/profiles/default`). Switching the container engine
 or the image reruns nothing. Force a rerun with `-R <rule>`. Results built before
 these params were recorded rerun `spm_segment` and `parcellation` once;
-`snakemake --touch` records the params without running anything.
+`snakemake --touch` records the params without running anything. Results built before
+`resample_mm` had a default rerun all their jobs once, also when the scan has 1 mm
+voxels and the prepared image stays the same. Use `--touch` there only if
+`<results_dir>/<sample>/<sample>.nii` has 1 mm voxels; otherwise let them rerun, or
+set `resample_mm: null`.
 
 The schemas in `workflow/schemas/` check the config and the sample sheet when
 the workflow starts. `common.smk` checks what a schema can't: the SHA256 digests

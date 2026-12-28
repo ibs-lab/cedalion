@@ -412,6 +412,51 @@ def test_freesurfer_subjects_dir_must_not_be_a_file(tmp_path, backend, fails):
     assert (message in output) == fails, output
 
 
+@pytest.mark.parametrize("config, expected", [
+    ("", {"default": 4, "empty": 4, "two": 2, "native": 8}),
+    ("resample_mm: 2\n", {"default": 2, "empty": 2, "two": 2, "native": 8}),
+    ("resample_mm: null\n", {"default": 8, "empty": 8, "two": 2, "native": 8}),
+], ids=["shipped default", "config 2", "config null"])
+def test_resample_mm_of_config_and_sample(tmp_path, config, expected):
+    """The rule prepare uses config resample_mm (1) unless the sample has its own.
+
+    A scan of 8 voxels of 0.5 mm has 4 voxels at 1 mm and 2 at 2 mm. A sample's
+    null overrides the config and keeps the 8 voxels.
+    """
+    nib.save(nib.Nifti1Image(np.ones((8, 8, 8), np.float32),
+                             np.diag([0.5, 0.5, 0.5, 1])), tmp_path / "t1.nii")
+    prepare = {"default": "", "empty": "    prepare:\n",
+               "two": "    prepare: {resample_mm: 2}\n",
+               "native": "    prepare: {resample_mm: null}\n"}
+    (tmp_path / "samples.yaml").write_text("samples:\n" + "".join(
+        f"  {name}:\n    t1: t1.nii\n    fiducials: estimate\n{keys}"
+        for name, keys in prepare.items()))
+    (tmp_path / "config.yaml").write_text(
+        "samples: samples.yaml\nresults_dir: results\n" + config)
+    images = {name: tmp_path / "results" / name / f"{name}.nii" for name in prepare}
+    result = subprocess.run(
+        ["snakemake", "-s", str(SNAKEFILE), "--cores", "1", "--configfile",
+         "config.yaml", "--", *map(str, images.values())],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {name: nib.load(path).shape for name, path in images.items()} == {
+        name: (n, n, n) for name, n in expected.items()}
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "fine"])
+@pytest.mark.parametrize("place", ["config", "sample"])
+def test_resample_mm_must_be_positive_or_null(tmp_path, place, value):
+    """The schemas reject a voxel size that is no positive number."""
+    sample = f"    prepare: {{resample_mm: {value}}}\n" if place == "sample" else ""
+    settings = [f"resample_mm={value}"] if place == "config" else []
+    result = sheet_dry_run(
+        tmp_path, "  subj:\n    t1: t1.nii\n    fiducials: estimate\n" + sample,
+        *settings)
+    assert result.returncode != 0
+    assert "resample_mm" in result.stdout + result.stderr
+
+
 def test_test_config_dry_run_resolves(tmp_path):
     """The tiny config of .test resolves to the full DAG of one sample."""
     test = WORKFLOW_ROOT / ".test"

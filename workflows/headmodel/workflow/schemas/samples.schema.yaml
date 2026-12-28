@@ -38,7 +38,8 @@ $defs:
         type: [object, "null"]
         properties:
           resample_mm:
-            type: number
+            description: overrides config resample_mm; null switches it off
+            type: [number, "null"]
             exclusiveMinimum: 0
           erase:
             type: array
