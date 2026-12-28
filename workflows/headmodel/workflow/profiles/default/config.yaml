@@ -1,0 +1,9 @@
+# Rerun a job when an input is newer than its outputs, when its recorded params
+# changed (cortex_vertices, the TPM, erase boxes, resample_mm) or when the set of
+# its inputs changed. Not when the rule's code changed: the shell lines embed
+# the container runner, and switching the container engine must not rerun hours
+# of CAT12. Force a rerun with -R <rule> or --forceall.
+rerun-triggers:
+  - mtime
+  - params
+  - input

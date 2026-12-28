@@ -257,6 +257,9 @@ def cell_coordinates(mask, affine, units="mm"):
 def read_parcellations(parcel_file: str | Path) -> pd.DataFrame:
     """Read parcellation labels from a json file.
 
+    Labels of the form ``ContA_Cingm_1 L`` become ``ContA_Cingm_1_LH``; labels in
+    that canonical form stay as they are.
+
     Args:
         parcel_file: The parcels file name
 
@@ -269,7 +272,7 @@ def read_parcellations(parcel_file: str | Path) -> pd.DataFrame:
     parcels["Vertices"] = parcels["Vertices"].astype(int)
     parcels = parcels.sort_values("Vertices")
 
-    parcels["Label"] = parcels["Label"].apply(lambda x: "_".join(x.split(" ")) + "H")
+    parcels["Label"] = parcels["Label"].str.replace(r" ([LR])$", r"_\1H", regex=True)
 
     return parcels
 

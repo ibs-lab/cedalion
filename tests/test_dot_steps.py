@@ -1,6 +1,13 @@
+import json
+
+import nibabel as nib
+import numpy as np
 import pytest
+import trimesh
 
 import cedalion.dot.steps as steps
+from cedalion.dot.head_model import TwoSurfaceHeadModel
+from cedalion.io.probe_geometry import read_mrk_json
 
 @pytest.fixture(scope="module")
 def tapping_snirf():
@@ -1503,3 +1510,362 @@ def test_image_reconstruction_without_parcels_skips_parcel_filtering(
 
     assert saved.sizes["vertex"] == 2
     assert "parcel" not in saved.coords
+
+
+# head model folder from an MRIsegmentation run
+
+ORIGIN = np.array([-25.0, -25.0, -25.0])
+AFFINE = np.eye(4)
+AFFINE[:3, 3] = ORIGIN
+SHAPE = (50, 50, 50)
+MEDIAL_LH = "Background+FreeSurfer_Defined_Medial_Wall_LH"
+MEDIAL_RH = "Background+FreeSurfer_Defined_Medial_Wall_RH"
+PARCEL_COLORS = {MEDIAL_LH: [0.0, 0.0, 0.0], "A_1_LH": [0.2, 0.4, 0.6],
+                 "A_2_LH": [1.0, 0.5, 0.0], MEDIAL_RH: [0.0, 0.0, 0.0],
+                 "A_1_RH": [0.1, 0.9, 0.35], "A_2_RH": [0.5, 0.5, 0.5]}
+
+
+def _write_obj(path, world, faces):
+    """OBJ in 1-based voxel indices of AFFINE, as MRIsegmentation writes it."""
+    with open(path, "w") as fout:
+        for v in world - ORIGIN + 1.0:
+            fout.write(f"v {v[0]:.6f} {v[1]:.6f} {v[2]:.6f}\n")
+        for f in faces + 1:
+            fout.write(f"f {f[0]} {f[1]} {f[2]}\n")
+
+
+def _write_markups(path, points, system="RAS"):
+    control = [{"id": i, "label": lb, "position": list(map(float, p)),
+                "orientation": [1.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0]}
+               for i, (lb, p) in enumerate(points.items())]
+    path.write_text(json.dumps({"markups": [{
+        "type": "Fiducial", "coordinateSystem": system, "coordinateUnits": "mm",
+        "controlPoints": control}]}))
+
+
+def _vertex_parcel(v):
+    hemi = "LH" if v[0] < 0 else "RH"
+    if v[2] >= 0:
+        return f"A_1_{hemi}"
+    if v[1] > 0:
+        return f"A_2_{hemi}"
+    return MEDIAL_LH if hemi == "LH" else MEDIAL_RH
+
+
+@pytest.fixture
+def mriseg_run(tmp_path):
+    """A spherical head in the layout of an MRIsegmentation run."""
+    folder = tmp_path / "run"
+    folder.mkdir()
+    ijk = np.stack(np.meshgrid(*[np.arange(n) for n in SHAPE], indexing="ij"), -1)
+    radius = np.linalg.norm(ijk + ORIGIN, axis=-1)
+    shells = {"white": (0, 8), "gray": (8, 11), "csf": (11, 13), "bone": (13, 16),
+              "skin": (16, 19.5), "air": (100, 101)}
+    for tissue, (r0, r1) in shells.items():
+        mask = ((radius >= r0) & (radius < r1)).astype(np.uint8)
+        nib.Nifti1Image(mask, AFFINE).to_filename(folder / f"mask_{tissue}.nii")
+
+    scalp = trimesh.creation.icosphere(subdivisions=4, radius=19.5)
+    brain = trimesh.creation.icosphere(subdivisions=3, radius=10)
+    _write_obj(folder / "mask_scalp.obj", scalp.vertices, scalp.faces)
+    _write_obj(folder / "mask_brain.obj", brain.vertices, brain.faces)
+
+    labels = np.array([_vertex_parcel(v) for v in brain.vertices])
+    parcels = []
+    for name in np.unique(labels):
+        idx = np.flatnonzero(labels == name)
+        parcels.append({"Vertices": idx.tolist() if len(idx) > 1 else int(idx[0]),
+                        "Color": PARCEL_COLORS[name], "Label": str(name),
+                        "Region": name[-2:]})
+    (folder / "parcels.json").write_text(json.dumps(parcels))
+
+    # fiducials 2 mm outside the scalp sphere
+    r = 21.5
+    _write_markups(folder / "fiducials.mrk.json", {
+        "Nz": [0, r, 0], "Iz": [0, -r, 0], "LPA": [-r, 0, 0], "RPA": [r, 0, 0]})
+    _deformation_field(folder / "y_identity.nii", AFFINE, SHAPE, lambda w: w)
+    return folder, brain, labels
+
+
+def _mriseg_masks(folder):
+    return [str(folder / f"mask_{t}.nii")
+            for t in ("air", "skin", "bone", "csf", "gray", "white")]
+
+
+def _landmark_args(folder, out, field="y_identity.nii", report_dir=None):
+    """Arguments of make_landmarks; the MNI152 fiducials are the fixture's."""
+    report_dir = report_dir or out
+    return dict(
+        scalp_surface=str(folder / "mask_scalp.obj"),
+        reference=str(folder / "mask_gray.nii"),
+        fiducials_mni152=str(folder / "fiducials.mrk.json"),
+        mni152_to_native=str(folder / field),
+        fiducials_estimate=str(report_dir / "estimate.mrk.json"),
+        landmarks=str(out / "landmarks.mrk.json"),
+        fiducials_report=str(report_dir / "fiducials.json"),
+    )
+
+
+def _build_head_model(folder, out, fiducials=None, **kwargs):
+    steps.make_landmarks(
+        **_landmark_args(folder, out, report_dir=folder),
+        fiducials=fiducials or str(folder / "fiducials.mrk.json"),
+    )
+    args = dict(
+        masks=_mriseg_masks(folder),
+        scalp_surface=str(folder / "mask_scalp.obj"),
+        brain_surface=str(folder / "mask_brain.obj"),
+        parcels=str(folder / "parcels.json"),
+        landmarks=str(out / "landmarks.mrk.json"),
+        manifest=str(out / "headmodel_manifest.json"),
+        name="sphere",
+        mni_from="mni152",
+        ras_crs="mni",
+    )
+    args.update(kwargs)
+    steps.make_head_model(**args)
+
+
+def _with_handle(mesh):
+    """The mesh with a tube between two faces of the lower back, as one handle."""
+    faces = [int(np.argmin(np.linalg.norm(mesh.triangles_center - p, axis=1)))
+             for p in ([-3, -14, -13], [3, -14, -13])]
+    (a, b, c), second = mesh.faces[faces[0]], mesh.faces[faces[1]]
+    # the second hole runs the other way round, starting at the closest corner
+    start = int(np.argmin(np.linalg.norm(
+        mesh.vertices[second] - mesh.vertices[a], axis=1)))
+    d, f, e = np.roll(second, -start)
+    tube = [[a, b, e], [a, e, d], [b, c, f], [b, f, e], [c, a, d], [c, d, f]]
+    return mesh.vertices, np.vstack([np.delete(mesh.faces, faces, axis=0), tube])
+
+
+def _deformation_field(path, affine, shape, function):
+    ijk = np.stack(np.meshgrid(*[np.arange(n) for n in shape], indexing="ij"), -1)
+    world = nib.affines.apply_affine(affine, ijk)
+    values = function(world)[:, :, :, None, :].astype(np.float32)
+    nib.Nifti1Image(values, affine).to_filename(path)
+
+
+def test_make_landmarks_on_sphere(mriseg_run, tmp_path):
+    folder, _, _ = mriseg_run
+    out = tmp_path / "hm"
+    out.mkdir()
+    steps.make_landmarks(**_landmark_args(folder, out),
+                         fiducials=str(folder / "fiducials.mrk.json"))
+    report = json.loads((out / "fiducials.json").read_text())
+    assert report["landmarks"] == 73
+    assert report["source"] == "file"
+    assert report["warnings"] == []
+    for distance in report["snap_distance_mm"].values():
+        assert distance == pytest.approx(2.0, abs=0.1)
+    points = read_mrk_json(str(out / "landmarks.mrk.json"), crs="ras")
+    radius = np.linalg.norm(points.pint.dequantify().values, axis=1)
+    assert points.sizes["label"] == 73
+    np.testing.assert_allclose(radius, 19.5, atol=0.2)
+
+
+def test_make_landmarks_writes_estimate_and_builds_from_it(mriseg_run, tmp_path):
+    """The estimate is the y_ field at the MNI152 fiducials; without a file it is used.
+
+    The field shifts every point 1 mm anterior, so the estimate lies 1 mm from the
+    fixture's fiducials, and Nz and Iz lie 3 and 1 mm outside the scalp sphere.
+    """
+    folder, _, _ = mriseg_run
+    _deformation_field(folder / "y_shift.nii", AFFINE, SHAPE, lambda w: w + [0, 1, 0])
+    steps.make_landmarks(**_landmark_args(folder, tmp_path, "y_shift.nii"),
+                         fiducials=str(folder / "fiducials.mrk.json"))
+    estimate = read_mrk_json(str(tmp_path / "estimate.mrk.json"), crs="ras")
+    mni = read_mrk_json(str(folder / "fiducials.mrk.json"), crs="ras")
+    np.testing.assert_allclose(estimate.pint.dequantify().values,
+                               mni.pint.dequantify().values + [0, 1, 0], atol=1e-4)
+    report = json.loads((tmp_path / "fiducials.json").read_text())
+    assert report["source"] == "file"
+    for distance in report["estimate_distance_mm"].values():
+        assert distance == pytest.approx(1.0, abs=1e-4)
+    assert report["snap_distance_mm"]["Nz"] == pytest.approx(2.0, abs=0.1)
+
+    with pytest.warns(UserWarning, match="estimate from the MNI152 fiducials; pick"):
+        steps.make_landmarks(**_landmark_args(folder, tmp_path, "y_shift.nii"),
+                             fiducials=[])
+    report = json.loads((tmp_path / "fiducials.json").read_text())
+    assert len(report["warnings"]) == 1
+    assert report["source"] == "estimate" and report["landmarks"] == 73
+    assert report["estimate_distance_mm"] == dict.fromkeys(steps.FIDUCIALS, 0.0)
+    assert report["snap_distance_mm"]["Nz"] == pytest.approx(3.0, abs=0.1)
+    assert report["snap_distance_mm"]["Iz"] == pytest.approx(1.0, abs=0.1)
+
+
+def test_make_landmarks_rejects_bad_fiducials(mriseg_run, tmp_path):
+    folder, _, _ = mriseg_run
+    args = _landmark_args(folder, tmp_path)
+    _write_markups(tmp_path / "far.mrk.json", {
+        "Nz": [0, 50, 0], "Iz": [0, -21.5, 0], "LPA": [-21.5, 0, 0],
+        "RPA": [21.5, 0, 0]})
+    with pytest.raises(ValueError, match="Nz is 30.5 mm from the scalp"):
+        steps.make_landmarks(**args, fiducials=str(tmp_path / "far.mrk.json"))
+    _write_markups(tmp_path / "three.mrk.json", {
+        "Nz": [0, 21.5, 0], "Iz": [0, -21.5, 0], "LPA": [-21.5, 0, 0]})
+    with pytest.raises(ValueError, match="RPA"):
+        steps.make_landmarks(**args, fiducials=str(tmp_path / "three.mrk.json"))
+
+
+def test_make_landmarks_warns_on_scalp_with_handle(mriseg_run, tmp_path):
+    """A ring through the back of the head adds one handle to the scalp."""
+    folder, _, _ = mriseg_run
+    scalp = trimesh.creation.icosphere(subdivisions=4, radius=19.5)
+    _write_obj(folder / "mask_scalp.obj", *_with_handle(scalp))
+    with pytest.warns(UserWarning, match="1 handle.*see `erase`"):
+        steps.make_landmarks(**_landmark_args(folder, tmp_path),
+                             fiducials=str(folder / "fiducials.mrk.json"))
+    report = json.loads((tmp_path / "fiducials.json").read_text())
+    assert len(report["warnings"]) == 1
+
+
+def test_make_landmarks_warns_on_far_fiducials(mriseg_run, tmp_path):
+    """LPA and RPA swapped lie 2 r = 43 mm from their estimate; above 20 mm warns."""
+    folder, _, _ = mriseg_run
+    r = 21.5
+    _write_markups(tmp_path / "swapped.mrk.json", {
+        "Nz": [0, r, 0], "Iz": [0, -r, 0], "LPA": [r, 0, 0], "RPA": [-r, 0, 0]})
+    args = dict(**_landmark_args(folder, tmp_path),
+                fiducials=str(tmp_path / "swapped.mrk.json"))
+    with pytest.warns(UserWarning, match=r"LPA 43.0 mm, RPA 43.0 mm"):
+        steps.make_landmarks(**args)
+    report = json.loads((tmp_path / "fiducials.json").read_text())
+    assert report["estimate_distance_mm"]["LPA"] == pytest.approx(2 * r)
+    assert report["estimate_distance_mm"]["Nz"] == pytest.approx(0, abs=1e-4)
+    assert len(report["warnings"]) == 1
+    steps.make_landmarks(**args, max_estimate_distance_mm=45.0)
+    assert json.loads((tmp_path / "fiducials.json").read_text())["warnings"] == []
+
+
+def test_make_head_model(mriseg_run, tmp_path, monkeypatch):
+    folder, brain, labels = mriseg_run
+    out = tmp_path / "hm"
+    out.mkdir()
+    _build_head_model(folder, out)
+
+    manifest = json.loads((out / "headmodel_manifest.json").read_text())
+    assert manifest["surfaces_are_zero_based"] is False
+    assert manifest["ras_crs"] == "mni"
+    assert "inflated_surface_obj" not in manifest
+
+    table = (out / "brain_vertex_coordinates.csv").read_text().splitlines()
+    assert table[0] == "vertex,parcel,mni152_r,mni152_a,mni152_s"
+    values = np.loadtxt(out / "brain_vertex_coordinates.csv", delimiter=",",
+                        skiprows=1, usecols=(2, 3, 4))
+    np.testing.assert_allclose(values, brain.vertices, atol=1e-3)
+    # round(255 * c) of the colors in parcels.json, without the medial wall
+    colors = json.loads((out / "parcel_colors.json").read_text())
+    assert colors == {"A_1_LH": [51, 102, 153], "A_2_LH": [255, 128, 0],
+                      "A_1_RH": [26, 230, 89], "A_2_RH": [128, 128, 128]}
+
+    monkeypatch.chdir(tmp_path)
+    head = TwoSurfaceHeadModel.from_manifest("hm/headmodel_manifest.json")
+    assert head.t_ijk2ras.dims == ("mni", "ijk")
+    assert head.landmarks.sizes["label"] == 73
+    assert head.brain.nvertices == len(brain.vertices)
+    np.testing.assert_array_equal(head.brain.vertices.parcel.values, labels)
+    assert head.voxel_to_vertex_brain.shape == (np.prod(SHAPE), len(brain.vertices))
+
+
+def test_make_head_model_with_inflated_surface(mriseg_run, tmp_path):
+    folder, brain, _ = mriseg_run
+    out = tmp_path / "hm"
+    out.mkdir()
+    with open(tmp_path / "inflated.obj", "w") as fout:
+        for v in 2 * brain.vertices:
+            fout.write(f"v {v[0]} {v[1]} {v[2]}\n")
+        for f in brain.faces + 1:
+            fout.write(f"f {f[0]} {f[1]} {f[2]}\n")
+    _build_head_model(folder, out, inflated_surface=[str(tmp_path / "inflated.obj")])
+    manifest = json.loads((out / "headmodel_manifest.json").read_text())
+    assert manifest["inflated_surface_obj"] == "cortex_inflated.obj"
+
+    with open(tmp_path / "bad.obj", "w") as fout:
+        for v in brain.vertices[:-1]:
+            fout.write(f"v {v[0]} {v[1]} {v[2]}\n")
+    with pytest.raises(ValueError, match="vertices and faces"):
+        _build_head_model(folder, out, inflated_surface=str(tmp_path / "bad.obj"))
+
+
+def test_make_head_model_rejects_wrong_inputs(mriseg_run, tmp_path):
+    folder, _, _ = mriseg_run
+    (tmp_path / "hm").mkdir()
+    parcels = json.loads((folder / "parcels.json").read_text())
+    parcels[0]["Vertices"] = parcels[0]["Vertices"][1:]
+    (tmp_path / "gap.json").write_text(json.dumps(parcels))
+    with pytest.raises(ValueError, match="1 vertices are in no parcel"):
+        _build_head_model(folder, tmp_path / "hm", parcels=str(tmp_path / "gap.json"))
+
+    with pytest.raises(ValueError, match="deformation"):
+        _build_head_model(folder, tmp_path / "hm", mni_from="deformation")
+
+    nib.Nifti1Image(np.zeros((50, 50, 51), np.uint8), AFFINE).to_filename(
+        tmp_path / "mask_air.nii")
+    other = [m for m in _mriseg_masks(folder) if not m.endswith("mask_air.nii")]
+    with pytest.raises(ValueError, match="not on the grid"):
+        _build_head_model(folder, tmp_path / "hm",
+                          masks=[*other, str(tmp_path / "mask_air.nii")])
+    with pytest.raises(ValueError, match="mask_air.nii"):
+        _build_head_model(folder, tmp_path / "hm", masks=other)
+
+
+def test_vertex_mni152():
+    points = np.array([[0.0, 0.0, 0.0], [10.0, -20.0, 30.0]])
+    np.testing.assert_array_equal(steps._vertex_mni152(points, "mni152"), points)
+    # FreeSurfer's MNI305 -> MNI152 matrix: the origin maps to its translation
+    mni = steps._vertex_mni152(points, "mni305")
+    np.testing.assert_allclose(mni[0], [-0.0429, 1.5496, 1.1840])
+    np.testing.assert_allclose(
+        mni[1], [0.9975 * 10 + 0.0073 * 20 + 0.0176 * 30 - 0.0429,
+                 0.0146 * 10 - 1.0009 * 20 - 0.0024 * 30 + 1.5496,
+                 -0.0130 * 10 + 0.0093 * 20 + 0.9971 * 30 + 1.1840])
+    with pytest.raises(ValueError, match="iy_"):
+        steps._vertex_mni152(points, "deformation")
+    with pytest.raises(ValueError, match="mni_from"):
+        steps._vertex_mni152(points, "talairach")
+
+
+def test_sample_deformation_linear_field(tmp_path):
+    affine = np.diag([-1.5, 1.5, 1.5, 1.0])
+    affine[:3, 3] = [20, -20, -20]
+    _deformation_field(tmp_path / "y.nii", affine, (30, 30, 30),
+                       lambda w: 2 * w + [1, 2, 3])
+    points = np.array([[0.3, 0.1, -0.7], [-10.2, 5.5, 12.25]])
+    # trilinear interpolation is exact for a linear field
+    np.testing.assert_allclose(steps._sample_deformation(tmp_path / "y.nii", points),
+                               2 * points + [1, 2, 3], atol=1e-4)
+    with pytest.raises(ValueError, match="outside the grid"):
+        steps._sample_deformation(tmp_path / "y.nii", np.array([[100.0, 0, 0]]))
+    nib.Nifti1Image(np.zeros((3, 3, 3), np.float32), affine).to_filename(
+        tmp_path / "t1.nii")
+    with pytest.raises(ValueError, match="no SPM deformation"):
+        steps._sample_deformation(tmp_path / "t1.nii", points)
+
+
+def test_brain_voxel_to_vertex():
+    # white matter r < 8, gray matter 8 <= r < 11, cortex an icosphere of radius 10
+    ijk = np.stack(np.meshgrid(*[np.arange(n) for n in SHAPE], indexing="ij"), -1)
+    radius = np.linalg.norm(ijk + ORIGIN, axis=-1)
+    brain_mask = radius < 11
+    brain = trimesh.creation.icosphere(subdivisions=3, radius=10)
+    labels = np.array([_vertex_parcel(v) for v in brain.vertices])
+    mapping = steps._brain_voxel_to_vertex(brain_mask, AFFINE, brain, labels).tocsr()
+
+    assert mapping.shape == (brain_mask.size, len(brain.vertices))
+    per_voxel = np.asarray(mapping.sum(axis=1)).ravel()
+    assert per_voxel.max() == 1
+    # only brain voxels are mapped
+    assert np.all(brain_mask.ravel()[per_voxel > 0])
+    # every parcel vertex has a voxel, medial wall vertices none
+    per_vertex = np.asarray(mapping.sum(axis=0)).ravel()
+    medial = np.char.startswith(labels.astype(str), "Background")
+    assert np.all(per_vertex[~medial] > 0)
+    assert np.all(per_vertex[medial] == 0)
+    # the parcel of the nearest vertex; on the symmetry planes several are nearest
+    rows, cols = mapping.nonzero()
+    ijk = np.column_stack(np.unravel_index(rows, brain_mask.shape))
+    dist = np.linalg.norm((ijk + ORIGIN)[:, None, :] - brain.vertices[None], axis=-1)
+    nearest = dist <= dist.min(axis=1, keepdims=True) + 1e-6
+    assert all(labels[c] in labels[n] for c, n in zip(cols, nearest))
