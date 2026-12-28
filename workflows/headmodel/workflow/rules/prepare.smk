@@ -33,7 +33,7 @@ use rule stage_t1 as stage_t2 with:
 
 
 rule prepare:
-    """Resample (block mean) and erase regions of the T1; a copy without switches."""
+    """Resample (box mean) and erase regions of the T1; a copy without switches."""
     input:
         t1=f"{SAMPLE_DIR}/input/t1.nii",
     output:

@@ -25,85 +25,92 @@ def _float_image(data: np.ndarray, affine: np.ndarray, reference: nib.Nifti1Imag
     return image
 
 
-def resample_block_mean(image: nib.Nifti1Image, voxel_mm: float) -> nib.Nifti1Image:
-    """Resample an image to a coarser grid by the mean of voxel blocks.
+def overlap_weights(num_source: int, num_target: int, ratio: float) -> np.ndarray:
+    """Weights of the source voxels in the box means along one axis.
 
-    Each new voxel is the mean of the ``f x f x f`` source voxels it covers, with
-    ``f = voxel_mm / source voxel size``. The new voxel center is the center of its
-    block, so world coordinates are kept.
+    Both grids share their center. A row holds the overlap of one new voxel with
+    each source voxel, divided by the row's sum, so a new voxel that reaches past
+    the source grid averages over the covered part only.
 
     Args:
-        image: Axis-aligned image with isotropic voxels.
-        voxel_mm: New voxel size in mm, an integer multiple of the source voxel
-            size.
+        num_source: Number of source voxels.
+        num_target: Number of new voxels.
+        ratio: New voxel size divided by the source voxel size.
+
+    Returns:
+        Array of shape (num_target, num_source) whose rows sum to 1.
+    """
+    # in units of source voxels; source voxel i covers [i, i + 1]
+    start = (num_source - num_target * ratio) / 2
+    low = start + ratio * np.arange(num_target)[:, None]
+    source = np.arange(num_source)
+    overlap = np.minimum(low + ratio, source + 1) - np.maximum(low, source)
+    overlap = np.clip(overlap, 0, None)
+    return overlap / overlap.sum(axis=1, keepdims=True)
+
+
+def resample_box_mean(image: nib.Nifti1Image, voxel_mm: float) -> nib.Nifti1Image:
+    """Resample an image to isotropic voxels by the mean over each new voxel's box.
+
+    Each new voxel is the mean of the source voxels its box overlaps, weighted by
+    the overlap. The new grid keeps the axes of the source, so the weights are a
+    product of one factor per axis. It is centered on the field of view of the
+    source and has ``ceil(extent / voxel_mm)`` voxels per axis. A box that reaches
+    past the field of view averages over the covered part. Where the source voxels
+    are larger than ``voxel_mm``, the result is piecewise constant along that axis:
+    it adds no detail.
+
+    Args:
+        image: Image with any orientation and voxel size.
+        voxel_mm: New voxel size in mm.
 
     Returns:
         The resampled float32 image.
-
-    Raises:
-        ValueError: If the image is not axis-aligned and isotropic, if
-            ``voxel_mm`` is no integer multiple of the voxel size, or if a grid
-            dimension is not divisible by the block size.
     """
     affine = image.affine
-    linear = affine[:3, :3]
-    if not np.allclose(linear, np.diag(np.diag(linear))):
-        raise ValueError("resample_mm needs an axis-aligned image.")
-    voxel = np.abs(np.diag(linear))
-    if not np.allclose(voxel, voxel[0]):
-        raise ValueError(f"resample_mm needs isotropic voxels, found {voxel}.")
-    ratio = voxel_mm / voxel[0]
-    factor = int(round(ratio))
-    if factor < 2 or not np.isclose(ratio, factor):
-        raise ValueError(
-            f"resample_mm {voxel_mm} is no integer multiple (>= 2) of the voxel "
-            f"size {voxel[0]} mm."
-        )
     shape = np.array(image.shape[:3])
-    if np.any(shape % factor):
-        raise ValueError(f"grid {tuple(shape)} is not divisible by {factor}.")
+    ratio = voxel_mm / np.linalg.norm(affine[:3, :3], axis=0)
+    # header affines are rounded to float32: 246.00001 voxels are 246
+    new_shape = np.maximum(np.ceil(shape / ratio - 1e-3).astype(int), 1)
 
-    data = np.asarray(image.dataobj, dtype=np.float64)
-    blocks = data.reshape(shape[0] // factor, factor, shape[1] // factor, factor,
-                          shape[2] // factor, factor)
-    resampled = blocks.mean(axis=(1, 3, 5))
+    data = np.asarray(image.dataobj, dtype=np.float64).reshape(shape)
+    for axis in range(3):
+        weights = overlap_weights(shape[axis], new_shape[axis], ratio[axis])
+        data = np.moveaxis(np.tensordot(weights, data, axes=(1, axis)), 0, axis)
 
-    # new voxel (0, 0, 0) is centered on the source voxels 0 .. factor-1
-    scale = np.diag([factor, factor, factor, 1.0])
-    scale[:3, 3] = (factor - 1) / 2
-    return _float_image(resampled, affine @ scale, image)
+    # source voxel coordinates of the new voxel centers: ratio * index + offset
+    scale = np.diag([*ratio, 1.0])
+    scale[:3, 3] = (shape - 1) / 2 - ratio * (new_shape - 1) / 2
+    return _float_image(data, affine @ scale, image)
 
 
-def voxel_centers_in_region(image: nib.Nifti1Image, region: dict) -> tuple:
-    """Index arrays of the voxels whose centers lie in a box in world mm.
+def voxel_centers_in_region(image: nib.Nifti1Image, region: dict) -> np.ndarray:
+    """Mask of the voxels whose centers lie in a box in world mm.
 
     Args:
-        image: Axis-aligned image.
+        image: Image with any orientation.
         region: ``{"x": [min, max], "y": [min, max], "z": [min, max]}`` in world
             mm, bounds included.
 
     Returns:
-        A tuple of three index arrays, usable with ``numpy.ix_``.
+        Boolean array on the voxel grid of the image.
     """
-    affine = image.affine
-    linear = affine[:3, :3]
-    if not np.allclose(linear, np.diag(np.diag(linear))):
-        raise ValueError("erase regions need an axis-aligned image.")
     if set(region) != set(AXES):
         raise ValueError(f"erase region {region} needs the keys x, y and z.")
-    indices = []
-    for axis, name in enumerate(AXES):
+    i, j, k = np.ogrid[tuple(slice(n) for n in image.shape[:3])]
+    inside = np.ones(image.shape[:3], dtype=bool)
+    for row, name in zip(image.affine, AXES):
         low, high = sorted(region[name])
-        world = affine[axis, axis] * np.arange(image.shape[axis]) + affine[axis, 3]
-        indices.append(np.flatnonzero((world >= low) & (world <= high)))
-    return tuple(indices)
+        world = row[0] * i + row[1] * j + row[2] * k + row[3]
+        inside &= (world >= low) & (world <= high)
+    return inside
 
 
 def erase_regions(image: nib.Nifti1Image, regions: list[dict]):
     """Set the voxels of boxes in world mm to zero.
 
     Args:
-        image: Axis-aligned image.
+        image: Image with any orientation.
         regions: Boxes as in :func:`voxel_centers_in_region`.
 
     Returns:
@@ -117,14 +124,13 @@ def erase_regions(image: nib.Nifti1Image, regions: list[dict]):
     data = np.asarray(image.dataobj, dtype=np.float32).copy()
     changed = []
     for region in regions:
-        indices = voxel_centers_in_region(image, region)
-        if any(len(i) == 0 for i in indices):
+        inside = voxel_centers_in_region(image, region)
+        if not inside.any():
             raise ValueError(f"erase region {region} lies outside the volume.")
-        block = np.ix_(*indices)
-        count = int(np.count_nonzero(data[block]))
+        count = int(np.count_nonzero(data[inside]))
         if count == 0:
             raise ValueError(f"erase region {region} changes no voxel.")
-        data[block] = 0
+        data[inside] = 0
         changed.append(count)
     return _float_image(data, image.affine, image), changed
 
@@ -139,8 +145,8 @@ def prepare_images(t1, t1_out, t2=None, t2_out=None, resample_mm=None, erase=Non
         t1_out: Prepared T1.
         t2: Staged T2 or None.
         t2_out: Prepared T2 (required with ``t2``).
-        resample_mm: New voxel size in mm (block mean, see
-            :func:`resample_block_mean`) or None.
+        resample_mm: New voxel size in mm (box mean, see
+            :func:`resample_box_mean`) or None.
         erase: List of boxes in world mm set to zero in every contrast (see
             :func:`erase_regions`) or None.
 
@@ -162,7 +168,7 @@ def prepare_images(t1, t1_out, t2=None, t2_out=None, resample_mm=None, erase=Non
 
     for target, image in images.items():
         if resample_mm:
-            image = resample_block_mean(image, resample_mm)
+            image = resample_box_mean(image, resample_mm)
         if erase:
             image, changed = erase_regions(image, erase)
             print(f"{target}: voxels changed per erase region: {changed}")

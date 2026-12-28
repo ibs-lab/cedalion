@@ -96,6 +96,21 @@ the entries shipped with the workflow, with the SHA256 of each MNI download.
 go under the sample key of the same name, e.g. `spm: {background_removal: true}`;
 the settings shared by its samples go under the config key of that name.
 
+### Resampling
+
+`prepare: {resample_mm: 1}` resamples the T1 (and T2) to isotropic voxels of 1 mm
+before the segmentation. It takes scans of any orientation and voxel size. Each new
+voxel is the mean of the scan over the box of that voxel, weighted by the overlap with
+each source voxel. The new grid keeps the axes of the scan and is centered on its
+field of view, with `ceil(extent / resample_mm)` voxels per axis. A box that reaches
+past the field of view averages over the covered part. Where the voxels of the scan
+are thicker than `resample_mm`, the result is piecewise constant along that axis, so
+it adds no detail.
+
+Set it for scans finer than about 1 mm, because the memory of a run grows with the
+number of voxels ([SAMSEG on such a scan](#the-freesurfer-backend)). The segmentation
+folder and the head model then lie on the new grid.
+
 ### Fiducials
 
 Each sample needs `fiducials`: a markup file with Nz, Iz, LPA and RPA in the RAS of
@@ -218,12 +233,9 @@ the labeled volume `parcellation_<atlas>.nii` with its color table
 of `segmentation`. `y_` and `iy_` come from the affine `talairach.xfm`.
 `fs_recon_all` asks for 24000 MB.
 
-SAMSEG runs on the grid of the prepared T1, so its memory grows with the number of
-voxels. On a scan of 512 x 512 x 160 voxels of 0.48 x 0.48 x 1 mm it needed more than
-15 GiB and was killed; on the same scan resampled to 1 mm it needed 7.2 GiB
-(`docs/methods.md` of MRIsegmentation-FreeSurfer v0.3.0). `prepare: {resample_mm: 1}`
-takes only axis-aligned images with isotropic voxels and an integer factor, e.g.
-0.5 mm to 1 mm.
+SAMSEG's memory grows with the number of voxels. On a scan of 512 x 512 x 160 voxels of 0.48 x 0.48 x 1 mm it needed more than
+15 GiB, while on the same scan resampled to 1 mm it needed 7.2 GiB (`docs/methods.md` of MRIsegmentation-FreeSurfer v0.3.0). Set
+[`prepare: {resample_mm: 1}`](#resampling) for such a scan.
 
 ## Adding a backend
 
