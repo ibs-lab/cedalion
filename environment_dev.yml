@@ -16,6 +16,7 @@ dependencies:
   - notebook
   - numpy=2.2
   - opencv=4.11
+  - jasper<4.3
   - pandas=2.3
   - pint-xarray=0.4
   - pip
