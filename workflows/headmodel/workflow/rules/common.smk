@@ -394,11 +394,14 @@ for key, path in [("results_dir", RESULTS_DIR),
             f"config {key}: the freesurfer backend needs a path without whitespace, "
             f"got {path!r}"
         )
+if FREESURFER_SAMPLES and os.path.isfile(FS_SUBJECTS_DIR):
+    raise ValueError(
+        f"config freesurfer: subjects_dir must be a folder, this is a file: {FS_SUBJECTS_DIR}"
+    )
 FS_ATLAS = config["atlas"]
 # annotation files of each atlas on fsaverage, <hemisphere>.<name>
 FS_ATLAS_FILE_NAMES = {"Schaefer17_600": "Schaefer2018_600Parcels_17Networks_order.annot"}
 FS_HEMISPHERES = ["lh", "rh"]
-FS_MNI_REGISTRATION = FS_CONFIG["mni_registration"]
 FS_RECON_ALL_MEM_MB = 24000
 FS_CLI = "python -m mrisegmentation.freesurfer"
 
@@ -420,11 +423,6 @@ FS_LABELS_CONFORMED = f"{FS_WORK_DIR}/{FS_ATLAS}+aseg.mgz"
 FS_LABELS = f"{FS_WORK_DIR}/{FS_ATLAS}+aseg.nii"
 FS_SAMSEG = f"{FS_WORK_DIR}/samseg/seg.mgz"
 FS_CORTEX_SUBSET = f"{FS_WORK_DIR}/cortex_subset.json"
-FS_WARPS = {
-    "warp": f"{FS_WORK_DIR}/mni152_warp_ras.nii.gz",
-    "inverse_warp": f"{FS_WORK_DIR}/mni152_inverse_warp_ras.nii.gz",
-}
-FS_SYNTHMORPH_DIR = "mri/transforms/synthmorph.1.0mm.1.0mm"
 # folders of the SAMSEG atlases under $FREESURFER_HOME/average/samseg
 FS_SAMSEG_ATLAS_DIRS = {"charm-combined": "samseg+cc+pons+verm+charm+wmcrowns",
                         "default": None}
@@ -484,15 +482,3 @@ def freesurfer_input_record(wildcards, input):
 def freesurfer_samseg_atlas_argument():
     folder = FS_SAMSEG_ATLAS_DIRS[FS_CONFIG["samseg_atlas"]]
     return "" if folder is None else f" --atlas $FREESURFER_HOME/average/samseg/{folder}"
-
-
-def freesurfer_deformation_inputs(wildcards):
-    if FS_MNI_REGISTRATION == "synthmorph":
-        return {name: path.format(sample=wildcards.sample) for name, path in FS_WARPS.items()}
-    return {"recon": FS_RECON_ALL_DONE.format(sample=wildcards.sample)}
-
-
-def freesurfer_deformation_arguments(wildcards, input):
-    if FS_MNI_REGISTRATION == "synthmorph":
-        return f"--warp {input.warp} --inverse-warp {input.inverse_warp}"
-    return f"--subject-dir {freesurfer_subject_dir(wildcards)}"

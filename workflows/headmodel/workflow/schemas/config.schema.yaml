@@ -95,11 +95,8 @@ properties:
         description: threads of SAMSEG; one gives a repeatable result
         type: integer
         minimum: 1
-      mni_registration:
-        description: y_ and iy_ from talairach.xfm (affine) or recon-all's SynthMorph warp
-        enum: [talairach, synthmorph]
     required: [image, apptainer_image, package_image, package_apptainer_image,
-      samseg_atlas, samseg_threads, mni_registration]
+      samseg_atlas, samseg_threads]
     additionalProperties: false
   mni_from:
     enum: [mni152, mni305, deformation]

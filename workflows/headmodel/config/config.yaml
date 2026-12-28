@@ -63,8 +63,8 @@ spm:
 freesurfer:
   image: freesurfer/freesurfer:8.2.0
   apptainer_image: docker://freesurfer/freesurfer:8.2.0
-  package_image: ghcr.io/harmening/mrisegmentation-freesurfer:v0.2.0
-  package_apptainer_image: docker://ghcr.io/harmening/mrisegmentation-freesurfer:v0.2.0
+  package_image: ghcr.io/harmening/mrisegmentation-freesurfer:v0.3.0
+  package_apptainer_image: docker://ghcr.io/harmening/mrisegmentation-freesurfer:v0.3.0
   # FreeSurfer license file, mounted read-only; required unless engine is none
   # (then FS_LICENSE of the environment)
   license: null
@@ -77,9 +77,6 @@ freesurfer:
   samseg_atlas: charm-combined
   # Threads of SAMSEG; with one thread its result is repeatable.
   samseg_threads: 1
-  # y_ and iy_: talairach (talairach.xfm, affine) or synthmorph (recon-all's
-  # SynthMorph warp to MNI152 2009c)
-  mni_registration: talairach
 
 # Defaults of the per-sample keys mni_from and ras_crs (see samples.yaml);
 # ras_crs null keeps the name cedalion derives from the NIfTI header.

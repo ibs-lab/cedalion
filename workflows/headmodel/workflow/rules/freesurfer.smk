@@ -1,6 +1,8 @@
-# FreeSurfer backend: the rules of MRIsegmentation-FreeSurfer v0.2.0 for the samples
-# with backend freesurfer. FreeSurfer programs run in the FreeSurfer image, the
-# Python steps in the package image. Intermediate files go to
+# FreeSurfer backend, for the samples with backend freesurfer. Mirrors
+# workflow/rules/freesurfer.smk of MRIsegmentation-FreeSurfer v0.3.0 and is changed
+# by hand; its rule resample is left out, because rule prepare resamples here.
+# FreeSurfer programs run in the FreeSurfer image, the Python steps in the package
+# image. Intermediate files go to
 # <results_dir>/<sample>/freesurfer/, files shared by all samples to
 # <results_dir>/freesurfer/. The helper functions and paths are in common.smk.
 
@@ -87,7 +89,7 @@ rule fs_recon_all:
             "if [ -d $s/scripts ]; then echo \"$record\" > $r; fi; "
             "[ -z \"$failed\" ]; fi; "
             "date > {output}",
-        ) + " || (tail -n 1 {log} >&2; exit 1)"
+        ) + " || (grep -av '^[[:space:]]*$' {log} | tail -n 3 >&2; exit 1)"
 
 
 rule fs_samseg:
@@ -370,39 +372,11 @@ rule fs_parcels:
         )
 
 
-rule fs_mni152_warps:
-    """FreeSurfer image: recon-all's SynthMorph warps to MNI152 as RAS displacement fields."""
+rule fs_deformations:
+    """Package image: SPM-format y_ and iy_ from talairach.xfm and FreeSurfer's
+    MNI305-to-MNI152 affine."""
     input:
         recon=FS_RECON_ALL_DONE,
-        version=FS_VERSION_FILE,
-    output:
-        warp=temp(FS_WARPS["warp"]),
-        inverse_warp=temp(FS_WARPS["inverse_warp"]),
-    log:
-        f"{LOG_DIR}/fs_mni152_warps.log",
-    params:
-        warp=lambda wc: (
-            f"{freesurfer_subject_dir(wc)}/{FS_SYNTHMORPH_DIR}/warp.to.mni152.1.0mm.1.0mm"
-        ),
-    wildcard_constraints:
-        sample=FS_SAMPLE_REGEX,
-    resources:
-        mem_mb=MEM_MB,
-    shell:
-        freesurfer_shell(
-            "freesurfer",
-            "if [ ! -e {params.warp}.nii.gz ]; then"
-            " echo no SynthMorph warp {params.warp}.nii.gz: use mni_registration talairach;"
-            " exit 1; fi; "
-            "mri_warp_convert --infswarp {params.warp}.nii.gz --outras {output.warp} && "
-            "mri_warp_convert --infswarp {params.warp}.inv.nii.gz --outras {output.inverse_warp}",
-        )
-
-
-rule fs_deformations:
-    """Package image: SPM-format y_ and iy_ of the registration mni_registration."""
-    input:
-        unpack(freesurfer_deformation_inputs),
         masks=[f"{segmentation_dir()}/mask_{t}.nii" for t in TISSUES],
     output:
         y=f"{segmentation_dir()}/y_{{sample}}.nii",
@@ -411,8 +385,7 @@ rule fs_deformations:
         f"{LOG_DIR}/fs_deformations.log",
     params:
         masks_dir=lambda wc, input: os.path.dirname(input.masks[0]),
-        registration=FS_MNI_REGISTRATION,
-        sources=freesurfer_deformation_arguments,
+        subject=freesurfer_subject_dir,
     wildcard_constraints:
         sample=FS_SAMPLE_REGEX,
     resources:
@@ -420,7 +393,7 @@ rule fs_deformations:
     shell:
         freesurfer_shell(
             "package",
-            f"{FS_CLI} deformations --registration {{params.registration}} {{params.sources}}"
+            f"{FS_CLI} deformations --subject-dir {{params.subject}}"
             " --masks-dir {params.masks_dir} --y-out {output.y} --iy-out {output.iy}",
         )
 
@@ -444,6 +417,5 @@ rule fs_segmentation_json:
         freesurfer_shell(
             "package",
             f"{FS_CLI} segmentation-json --subject-dir {{params.subject}}"
-            " --samseg-atlas {params.samseg_atlas}"
-            f" --mni-registration {FS_MNI_REGISTRATION} --out {{output}}",
+            " --samseg-atlas {params.samseg_atlas} --out {output}",
         )

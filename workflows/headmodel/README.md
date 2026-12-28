@@ -8,7 +8,7 @@ rules read only that folder. Two backends exist:
 | Backend | Runs | Needs on the host |
 |---|---|---|
 | `spm` (default) | the MATLAB steps of [MRIsegmentation](https://github.com/harmening/MRIsegmentation) in its license-free image `ghcr.io/harmening/mrisegmentation:v1.3.0`, one `mriseg "<statement>"` call per rule | Docker (or Apptainer) with 16 GB of memory |
-| `freesurfer` | `recon-all` and SAMSEG in `freesurfer/freesurfer:8.2.0`, the steps of MRIsegmentation-FreeSurfer in `ghcr.io/harmening/mrisegmentation-freesurfer:v0.2.0` | Docker (or Apptainer) with 24 GB of memory, a FreeSurfer license file, and hours of `recon-all` per sample |
+| `freesurfer` | `recon-all` and SAMSEG in `freesurfer/freesurfer:8.2.0`, the steps of MRIsegmentation-FreeSurfer in `ghcr.io/harmening/mrisegmentation-freesurfer:v0.3.0` | Docker (or Apptainer) with 24 GB of memory, a FreeSurfer license file, and hours of `recon-all` per sample |
 
 ## Layout
 
@@ -89,7 +89,7 @@ the entries shipped with the workflow, with the SHA256 of each MNI download.
 - `deformation`: individual heads, the coordinates come from the `iy_` deformation
   field of the segmentation folder and so lie in its template space; with the
   `spm` backend that is the space of SPM's template, with the `freesurfer` backend
-  MNI152 through the affine `talairach` registration by default.
+  MNI152 through the affine `talairach.xfm` of `recon-all`.
 
 `backend` names the rules file that writes the segmentation folder of the sample,
 `spm` or `freesurfer` (default: config `backend`, `spm`). The options of the backend
@@ -182,7 +182,7 @@ the prepared T1 and writes `segmentation.json`. Its options:
 ## The freesurfer backend
 
 `rules/freesurfer.smk` runs the rules of
-MRIsegmentation-FreeSurfer v0.2.0, each with the prefix `fs_`: `recon-all` on the
+MRIsegmentation-FreeSurfer v0.3.0, each with the prefix `fs_`: `recon-all` on the
 prepared T1 (with a T2: `-T2 T2_<sample>.nii -T2pial`), SAMSEG, the atlas mapped onto
 the subject, the labels moved onto the grid of the prepared T1, then the masks,
 surfaces, parcels, deformation fields and `segmentation.json`. FreeSurfer programs run
@@ -207,8 +207,6 @@ under the config key `freesurfer`:
 - `samseg_atlas`: `charm-combined` (default) or `default`, SAMSEG's own;
   `samseg_threads`: threads of SAMSEG, 1 (default) gives the same result on every
   run;
-- `mni_registration`: `y_` and `iy_` from the affine `talairach.xfm` (default) or from
-  recon-all's SynthMorph warp to MNI152 2009c (`synthmorph`);
 - config `num_scalp_vertices`, `cortex_vertices`, `brain_surface` and `atlas`, shared
   with the spm backend.
 
@@ -217,7 +215,15 @@ samples (build stamp, color table, atlas annotations) to `<results_dir>/freesurf
 Beside the files of the table, the backend writes `cortex_{pial,mid,white}.obj` and
 the labeled volume `parcellation_<atlas>.nii` with its color table
 `parcellation_<atlas>_lut.txt` into the segmentation folder; the last two are targets
-of `segmentation`. `fs_recon_all` asks for 24000 MB.
+of `segmentation`. `y_` and `iy_` come from the affine `talairach.xfm`.
+`fs_recon_all` asks for 24000 MB.
+
+SAMSEG runs on the grid of the prepared T1, so its memory grows with the number of
+voxels. On a scan of 512 x 512 x 160 voxels of 0.48 x 0.48 x 1 mm it needed more than
+15 GiB and was killed; on the same scan resampled to 1 mm it needed 7.2 GiB
+(`docs/methods.md` of MRIsegmentation-FreeSurfer v0.3.0). `prepare: {resample_mm: 1}`
+takes only axis-aligned images with isotropic voxels and an integer factor, e.g.
+0.5 mm to 1 mm.
 
 ## Adding a backend
 
@@ -247,7 +253,7 @@ The Snakefile includes the rules file of every backend that a sample uses.
 | `surface_meshes`, `volume_meshes` | image (spm) | scalp surface, tetrahedral mesh |
 | `cat12`, `parcellation` | image (spm) | `mask_brain.obj`, `cortex_inflated.obj`, `parcels.json` |
 | `spm_export` | image (spm) | `segmentation/` |
-| `fs_version_check`, `fs_recon_all`, `fs_samseg`, `fs_color_table`, `fs_surf2surf`, `fs_surf2volseg`, `fs_mni152_warps` | FreeSurfer image (freesurfer) | subject directory, SAMSEG, build stamp, color table, atlas on the subject and on the conformed grid, SynthMorph warps as RAS fields |
+| `fs_version_check`, `fs_recon_all`, `fs_samseg`, `fs_color_table`, `fs_surf2surf`, `fs_surf2volseg` | FreeSurfer image (freesurfer) | subject directory, SAMSEG, build stamp, color table, atlas on the subject and on the conformed grid |
 | `fs_atlas`, `fs_ribbon_cortex`, `fs_medial_wall`, `fs_transfer` | package image (freesurfer) | atlas annotations, labeled volume on the grid of the prepared T1 |
 | `fs_masks`, `fs_surfaces`, `fs_parcels`, `fs_deformations`, `fs_segmentation_json` | package image (freesurfer) | `segmentation/` |
 | `landmarks` | cedalion | `fiducials_estimate.mrk.json`, `fiducials_report.json`, `landmarks.mrk.json` on the scalp |
@@ -278,8 +284,9 @@ the workflow starts. `common.smk` checks what a schema can't: the SHA256 digests
 (an unquoted digest of digits is read as a number by YAML), that a sample with the
 key `spm` has backend `spm`, that `spm: atra` has config `spm: atra_home`, and that
 samples with backend `freesurfer` have config `freesurfer: license`, an existing file,
-unless the engine is `none`, and `results_dir`, `freesurfer: subjects_dir` and
-`freesurfer: license` without whitespace.
+unless the engine is `none`, `results_dir`, `freesurfer: subjects_dir` and
+`freesurfer: license` without whitespace, and a `freesurfer: subjects_dir` that is
+no file.
 
 ## Tests
 

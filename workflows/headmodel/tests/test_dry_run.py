@@ -87,10 +87,14 @@ def test_spm_options_outside_key_spm_are_rejected(tmp_path, keys, key):
         ("maxvoxelvolume=3", "maxvoxelvolume"),
         ("container={image: x}", "image"),
         ("container={apptainer_image: x}", "apptainer_image"),
+        ("freesurfer={mni_registration: talairach}", "mni_registration"),
     ],
 )
 def test_backend_settings_outside_their_block_are_rejected(tmp_path, setting, key):
-    """Settings of a backend are valid only in its config block, e.g. spm: tpm."""
+    """Settings of a backend are valid only in its config block, e.g. spm: tpm.
+
+    A key that the block does not have fails, too.
+    """
     t1 = tmp_path / "t1.nii"
     nib.save(nib.Nifti1Image(np.zeros((4, 4, 4), np.float32), np.eye(4)), t1)
     (tmp_path / "samples.yaml").write_text(
@@ -145,10 +149,7 @@ def jobs(output):
 
 
 def test_freesurfer_sample_runs_only_freesurfer_rules(tmp_path):
-    """A sample with backend freesurfer needs the fs_ rules and the cedalion rules.
-
-    With the default mni_registration talairach, fs_mni152_warps is not needed.
-    """
+    """A sample with backend freesurfer needs the fs_ rules and the cedalion rules."""
     result = sheet_dry_run(
         tmp_path,
         "  sub-01:\n    t1: t1.nii\n    backend: freesurfer\n    fiducials: estimate\n",
@@ -223,7 +224,8 @@ def test_recon_all_stops_on_a_subject_of_another_image(tmp_path):
 
     Without a SHA256 program the job stops. A new subject gets the SHA256 of the
     prepared T1 and T2; a changed T1 stops the job; a subject without the record is
-    used with a note in the log.
+    used with a note in the log. When recon-all fails, the last three non-blank lines
+    of its log go to stderr.
     """
     result = sheet_dry_run(
         tmp_path,
@@ -283,6 +285,15 @@ def test_recon_all_stops_on_a_subject_of_another_image(tmp_path):
     assert third.returncode == 0, third.stderr
     assert "its input images are not checked" in log.read_text()
     assert len((tmp_path / "calls").read_text().splitlines()) == 1
+
+    # recon-all ends its log with blank lines, the log can hold binary bytes
+    (subject / "scripts" / "recon-all.done").unlink()
+    stub.write_text("#!/bin/sh\nprintf 'step\\000one\\nstep two\\n\\nexited with ERRORS"
+                    "\\n\\nsee the log\\n \\n\\n'\nexit 1\n")
+    failed = run()
+    assert failed.returncode != 0
+    assert failed.stderr.splitlines() == ["step two", "exited with ERRORS",
+                                          "see the log"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a shell line with bash")
@@ -381,6 +392,23 @@ def test_freesurfer_paths_with_whitespace_are_rejected(tmp_path, key, backend, f
     name = key if key == "results_dir" else f"freesurfer: {key}"
     message = (f"config {name}: the freesurfer backend needs a path without "
                f"whitespace, got {paths[key].as_posix()!r}")
+    assert (message in output) == fails, output
+
+
+@pytest.mark.parametrize("backend, fails", [("freesurfer", True), ("spm", False)])
+def test_freesurfer_subjects_dir_must_not_be_a_file(tmp_path, backend, fails):
+    """A subjects_dir that is a file stops a run with a freesurfer sample."""
+    path = tmp_path / "subjects"
+    path.write_text("a file\n")
+    result = sheet_dry_run(
+        tmp_path,
+        f"  sub-01:\n    t1: t1.nii\n    backend: {backend}\n    fiducials: estimate\n",
+        f"freesurfer={{license: {tmp_path / 'license.txt'}, subjects_dir: {path}}}",
+    )
+    output = result.stdout + result.stderr
+    assert (result.returncode != 0) == fails, output
+    message = ("config freesurfer: subjects_dir must be a folder, this is a file: "
+               f"{path.as_posix()}")
     assert (message in output) == fails, output
 
 
